@@ -4,7 +4,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ground | UK flight plan checker</title>
 <link rel="stylesheet" href="style.css">
-<header><strong><span>✈</span> Ground</strong> UK FLIGHT PLAN CHECKER <b id="feed" role="status">Connecting…</b></header>
+<header><strong><span>✈</span> Ground</strong> UK FLIGHT PLAN CHECKER
+<span id="version">v0.1.0 Beta</span>
+<b id="feed" role="status">Connecting…</b>
+<button data-panel="help">About &amp; help</button>
+<button data-panel="feedback">Feedback</button></header>
 <main>
 <nav><label>Monitor airport <select id="airport"></select></label>
 <label>Show <select id="scope"><option value="departures">Departures only</option><option value="all">All ground traffic</option></select></label>
@@ -16,7 +20,67 @@
 <footer>VATSIM simulation only · Estimated ground traffic within 3 NM, ±220 ft of field elevation and ≤65 kt.
 <br>NATS AIP &amp; SRD · <span id="cycle"></span> · SRD level bands checked. Review direct legs, procedures, notes and current availability manually.</footer>
 </main>
+<dialog id="help" aria-labelledby="help-title">
+  <form method="dialog"><h2 id="help-title">About Ground <span id="release"></span></h2><button>Close</button></form>
+  <p>Ground helps VATSIM Delivery and Ground controllers check filed UK routes. For simulation only. Never use it for real-world flight planning or navigation.</p>
+  <h3>Check a departure</h3>
+  <p>Choose an airport and select an aircraft. Switch to All ground traffic to include arrivals and unfiled flights. Try examples shows simulated Heathrow departures. Return to live restores your airport.</p>
+  <p>Traffic refreshes every 15 seconds. Session time measures the current connection. A stale feed may still show aircraft that have disconnected.</p>
+  <h3>Read the result</h3>
+  <dl>
+    <dt class="ok">SRD match / SRD match (Exit)</dt>
+    <dd>The routing matches a Standard Route Document entry to the destination or only to the indicated exit. Check level messages and notes separately.</dd>
+    <dt class="skip">Review / SRD deviation / No route</dt>
+    <dd>The checker could not confirm the routing. Check inferred exits, missing fixes and alternatives before requesting a change.</dd>
+    <dt class="skip">Airway transition mismatch</dt>
+    <dd>The fixes agree, but the filed change between airways occurs at a different fix.</dd>
+    <dt class="skip">MC review</dt>
+    <dd>Minimum Cruise needs a manual check. A direct leg, conditional segment or missing level data can prevent a complete calculation.</dd>
+    <dt class="bad">Level mismatch / Wrong direction / Airway gap</dt>
+    <dd>Review the filed level, direction or airway connection. A cruise level above an early segment may reflect a departure climb.</dd>
+  </dl>
+  <h3>Compare and copy</h3>
+  <p>Show route draws a purple alternative. Copy SRD copies the published routing with its endpoint. Copy Full joins the alternative to the onward filing. Check the smaller preview before pasting, especially inferred joins and free route airspace (&lt;FRA&gt;) replaced with DCT.</p>
+  <h3>Sources and coverage</h3>
+  <p id="data-date"></p>
+  <p>Uses <a href="https://data.vatsim.net/" target="_blank" rel="noopener">VATSIM network data</a> and processed <a href="https://nats-uk.ead-it.com/cms-nats/opencms/en/Publications/digital-datasets/" target="_blank" rel="noopener">NATS UK AIP and UK &amp; Ireland SRD data</a>. Independent project. No endorsement by NATS or VATSIM.</p>
+  <p>Check procedures, direct legs, route notes, current restrictions and availability manually. The checker does not model climb or descent profiles.</p>
+  <button data-panel="feedback">Report a bug or suggest a change</button>
+</dialog>
+<dialog id="feedback" aria-labelledby="feedback-title">
+  <form method="dialog"><h2 id="feedback-title">Feedback &amp; bug reports</h2><button>Close</button></form>
+  <p>Choose a draft to open on GitHub. You can edit it before submitting. A GitHub account is required.</p>
+  <p class="skip">Reports are public. Leave out pilot names, CIDs and other personal information. Crop screenshots before attaching them.</p>
+  <p>Only the app version and navigation data date are added automatically. For a route issue, include the airport pair, filed route, level and expected result.</p>
+  <div class="report-links">
+    <a id="bug" target="_blank" rel="noopener noreferrer">Report a bug ↗</a>
+    <a id="idea" target="_blank" rel="noopener noreferrer">Suggest a change ↗</a>
+  </div>
+  <a href="https://github.com/johnb-atc/flight-plan-checker/issues" target="_blank" rel="noopener noreferrer">Browse existing reports ↗</a>
+</dialog>
 <script src="data.js"></script><script src="check.js"></script><script src="levels.js"></script><script src="app.js"></script>
+<script>
+{
+  const version=document.getElementById('version').textContent
+  const cycle=document.getElementById('cycle').textContent
+  document.getElementById('release').textContent=version
+  document.getElementById('data-date').textContent='Navigation data · '+cycle
+  for(const button of document.querySelectorAll('[data-panel]')){
+    button.onclick=()=>{
+      button.closest('dialog')?.close()
+      document.getElementById(button.dataset.panel).showModal()
+    }
+  }
+  function draft(id,title,body){
+    const url=new URL('https://github.com/johnb-atc/flight-plan-checker/issues/new')
+    url.searchParams.set('title',title)
+    url.searchParams.set('body','Ground '+version+' · '+cycle+'\n\n'+body)
+    document.getElementById(id).href=url.href
+  }
+  draft('bug','[Bug] ','### Steps to reproduce\n\n### Expected result\n\n### Actual result\n\n### Browser and device\n')
+  draft('idea','[Suggestion] ','### What would you like to change?\n\n### How would this help controllers?\n')
+}
+</script>
 </html>
 
 

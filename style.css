@@ -53,3 +53,19 @@ button.proposal[aria-pressed=true]{background:#42295c;border-color:#d49aff}
   .standard .proposal{grid-column:3;grid-row:3}
   button,select,input{min-height:32px}
 }
+header{flex-wrap:wrap;gap:6px 10px}
+header button,dialog button{margin:0;color:#dbeafa;padding:4px 9px}
+#version,#release{font:12px monospace;letter-spacing:0}
+dialog{color:#e5edf7;background:#101d2e;border:1px solid #425a76;border-radius:10px;width:min(580px,94vw);max-height:85dvh;padding:0 20px 20px;line-height:1.5}
+dialog::backdrop{background:#030a14bc}
+dialog form{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;background:#101d2e;padding:14px 0;border-bottom:1px solid #344862;margin-bottom:12px}
+dialog h2{margin:0}
+dialog h3{margin-top:16px}
+dialog dl{margin:6px 0}
+dialog dt{font-weight:600}
+dialog dd{margin:1px 0 9px}
+dialog a{color:#85bdff}
+dialog>button{margin-top:14px}
+.report-links{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0}
+.report-links a{padding:7px 10px;border:1px solid #53cbb5;color:#60e4c4;border-radius:5px;text-decoration:none}
+.report-links a:hover{background:#1b3545}
