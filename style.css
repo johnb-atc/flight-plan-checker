@@ -33,6 +33,10 @@ p{margin:5px 0}
 code{display:block;margin:3px 0}
 #list code{margin:3px 0 0}
 small{font-weight:600}
+.review-row{display:flex;flex-wrap:wrap;gap:5px 10px;align-items:center;margin-top:9px}
+.review-row h3{margin:0}
+.review-action{margin:0 0 0 auto;padding:4px 9px;color:#60e4c4;border-color:#418577}
+.accepted{font:600 13px system-ui;color:#60e4c4;letter-spacing:normal}
 .bad{color:#ff8686!important}
 .skip{color:#f4c175}
 svg{display:block;width:100%;height:auto;max-height:clamp(220px,33vh,340px);background:#091625;border-radius:6px;margin:6px 0 3px}

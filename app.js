@@ -3,12 +3,37 @@ const esc=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replac
 const tone=s=>['Airway gap','Level mismatch','Wrong direction'].includes(s)?'bad':['SRD match','SRD match (Exit)'].includes(s)?'ok':'skip'
 let pilots=[],selected='',demo=false,stamp=0,error=false
 let ratings=new Map()
+const acceptanceKey='ground.accepted.'+db.date
+let accepted=new Set(),currentReview=''
+const practiceAccepted=new Set()
+try{accepted=new Set(JSON.parse(sessionStorage.getItem(acceptanceKey)||'[]'))}catch{}
+function saveReviews(){
+  try{sessionStorage.setItem(acceptanceKey,JSON.stringify([...accepted]))}catch{}
+}
+function reviewKey(p,f){
+  if(!f?.route?.trim())return ''
+  return JSON.stringify([p.cid,p.callsign,p.logon_time,f.departure,f.arrival,f.flight_rules,
+    f.aircraft_short||f.aircraft,String(f.altitude??''),f.route.trim().toUpperCase().replace(/\s+/g,' ')])
+}
+function reviews(){return demo?practiceAccepted:accepted}
+function reviewButton(p,f){
+  currentReview=reviewKey(p,f)
+  if(!currentReview)return ''
+  const done=reviews().has(currentReview)
+  return '<button class="review-action" title="Local to this tab. No clearance is sent.">'+
+    (done?'Undo acceptance':'Accept route')+'</button>'
+}
 function loadFeed(data){
   const time=Date.parse(data.general.update_timestamp)
   if(!Array.isArray(data.pilots)||!time)throw Error('Feed format')
   ratings=new Map((data.pilot_ratings||[]).map(r=>[r.id,r]))
   pilots=data.pilots
   stamp=time
+  if(accepted.size){
+    const live=new Set(pilots.map(p=>reviewKey(p,p.flight_plan)))
+    for(const key of accepted)if(!live.has(key))accepted.delete(key)
+    saveReviews()
+  }
 }
 function pilotInfo(p,verbose=false){
   const rating=ratings.get(p.pilot_rating)
@@ -100,6 +125,13 @@ function standardLine(s,end,index,filed,crossing){
   return '<div class="standard"><span class="route-label">SRD:</span><code>'+esc(standardRoute(s,end))+'</code><button class="copy" aria-live="polite">Copy SRD</button>'+toggle+combined+'</div>'+hint
 }
 $('detail').onclick=async ({target})=>{
+  if(target.matches('button.review-action')&&currentReview){
+    const marks=reviews()
+    if(!marks.delete(currentReview))marks.add(currentReview)
+    if(!demo)saveReviews()
+    render()
+    return
+  }
   if(target.matches('button.proposal')){
     const index=Number(target.dataset.index)
     overlay=overlay===index?-1:index
@@ -140,7 +172,9 @@ function detail(p,f,c,expanded=new Set()){
   const proposal=row?check({route:own(airports,row[0])?row[1]:standardRoute(row[1],row[0])}):null
   return '<h2>'+esc(p.callsign)+' · '+esc(f.departure||'—')+' → '+esc(f.arrival||'—')+'</h2>'+
     esc(p.name)+' · CID '+esc(p.cid)+' · '+esc(f.aircraft_short||f.aircraft||'Unknown type')+' · '+p.groundspeed+' kt'+pilotInfo(p,true)+
-    '<h3>Filed route · '+esc(f.flight_rules||'—')+' · '+esc(f.altitude||'—')+'</h3><code>'+esc(f.route||'No filed route')+'</code>'+
+    '<div class="review-row"><h3>Filed route · '+esc(f.flight_rules||'—')+' · '+esc(f.altitude||'—')+'</h3>'+
+    (reviews().has(reviewKey(p,f))?'<strong class="accepted">✓ Accepted</strong>':'')+
+    reviewButton(p,f)+'</div><code>'+esc(f.route||'No filed route')+'</code>'+
     '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.transition?esc(c.transition):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
     (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+'<h3>UK airway check</h3>'+
     (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
@@ -180,7 +214,8 @@ function render(){
   $('detail').textContent=rows.length?'':q?'No matching traffic.':error?'Feed unavailable. Try examples.':!stamp?'Waiting for traffic…':departures?'No filed departures detected on the ground.':'No estimated ground traffic.'
   for(const p of rows){
     const f=p.flight_plan||{},c=check(f),b=document.createElement('button')
-    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+tone(c.status)+'">'+c.status+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude))+'</div>'+pilotInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
+    const done=reviews().has(reviewKey(p,f))
+    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+(done?'ok':tone(c.status))+'">'+c.status+(done?' · ✓ Accepted':'')+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude))+'</div>'+pilotInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
 
     if(selected===p.callsign){b.className='active';$('detail').innerHTML=detail(p,f,c,expanded)}
     b.onclick=()=>{selected=p.callsign;render()}
