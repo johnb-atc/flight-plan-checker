@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ground | UK flight plan checker</title>
+<link rel="stylesheet" href="style.css">
+<header><strong><span>✈</span> Ground</strong> UK FLIGHT PLAN CHECKER <b id="feed" role="status">Connecting…</b></header>
+<main>
+<nav><label>Monitor airport <select id="airport"></select></label>
+<label>Show <select id="scope"><option value="departures">Departures only</option><option value="all">All ground traffic</option></select></label>
+<label>Filter traffic <input id="search" placeholder="Callsign, pilot or airport"></label>
+<button id="mode">Try examples</button></nav>
+<div class="grid"><section><h2>Ground traffic <span id="count"></span></h2>
+<div id="list"></div></section>
+<section id="detail"></section></div>
+<footer>VATSIM simulation only · Estimated ground traffic within 3 NM, ±220 ft of field elevation and ≤65 kt.
+<br>NATS AIP &amp; SRD · <span id="cycle"></span> · SRD level bands checked. Review direct legs, procedures, notes and current availability manually.</footer>
+</main>
+<script src="data.js"></script><script src="check.js"></script><script src="levels.js"></script><script src="app.js"></script>
+</html>
+
+
