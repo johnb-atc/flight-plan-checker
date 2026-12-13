@@ -285,7 +285,7 @@ function detail(p,f,c,expanded=new Set()){
     '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.issue?esc(c.issue.text):c.transition?esc(c.transition):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
     (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+'<h3>UK airway check</h3>'+
     (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
-    (c.legs.map(l=>'<div class="'+(l.vertical?.state||l.state)+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+' · Filed '+showLevel(l.level)+' · '+esc(l.vertical?.text||({bad:'No connected path on this airway',skip:'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
+    (c.legs.map(l=>'<div class="'+(l.vertical?.state||l.state)+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+(l.level==null?' · Level unknown':' · Filed '+showLevel(l.level))+(l.vertical?.range?' · '+esc(l.vertical.range):'')+' · '+esc(l.vertical?.text||({bad:'No connected path on this airway',skip:l.w==='DCT'?'Verify direct routing eligibility':'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
     (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')+
     '<div class="srd-heading"><h3>Standard routes · '+options.length+'</h3>'+
     (options.length?'<input id="srd-search" type="search" placeholder="Filter routes…" aria-label="Filter standard routes" autocomplete="off">':'')+
@@ -293,7 +293,7 @@ function detail(p,f,c,expanded=new Set()){
     (options.map((row,index)=>{
       const [end,s,lo,hi,star]=row
       const band=c.seriesIssues.get(row)||c.bands.get(row)
-      const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':'Filed match (routing only)'):'Alternative'
+      const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':'Filed match (routing only)') :row===c.equivalent?'<span class="skip">Equivalent track (DCT)</span>':'Alternative'
       return '<div class="srd-entry">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end))+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+' · STAR '+esc(star||'—')+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
     }).join('')||'No matching entry or airport pair')
 }

@@ -178,12 +178,86 @@ function transitionWarning(t,end,length,options,bands){
   return 'Same fixes to '+end+'. Filed '+filed.switches[change-1].w+' → '+current.w+
     ' at '+current.at+'. At the filed level, the SRD places this transition at '+[...locations].join(' or ')+'.'
 }
+// Test distance to the finite great-circle leg, with fixes in travel order.
+function followsDirect(line){
+  const rad=Math.PI/180
+  const [lat,lon]=points[line[0]].map(x=>x*rad)
+  function polar(k){
+    const [y,x]=points[k].map(v=>v*rad)
+    const east=Math.cos(y)*Math.sin(x-lon)
+    const north=Math.cos(lat)*Math.sin(y)-Math.sin(lat)*Math.cos(y)*Math.cos(x-lon)
+    const dot=Math.sin(lat)*Math.sin(y)+Math.cos(lat)*Math.cos(y)*Math.cos(x-lon)
+    return [Math.atan2(Math.hypot(east,north),dot),Math.atan2(east,north)]
+  }
+  const [length,course]=polar(line.at(-1))
+  if(!length)return false
+  let previous=0
+  for(const fix of line.slice(1,-1)){
+    const [distance,bearing]=polar(fix)
+    const cross=Math.asin(Math.sin(distance)*Math.sin(bearing-course))*3440.065
+    const along=Math.atan2(Math.sin(distance)*Math.cos(bearing-course),Math.cos(distance))
+    if(Math.abs(cross)>0.1||along<=previous||along>=length)return false
+    previous=along
+  }
+  return true
+}
+function routeEdges(t,levels=[]){
+  const edges=[]
+  if(t.length%2!==1||!own(points,t[0]))return null
+  for(let i=1;i<t.length;i+=2){
+    const a=t[i-1],w=t[i],b=t[i+1]
+    if(!own(points,b))return null
+    const line=own(ways,w)?path(a,w,b):['DCT','<FRA>'].includes(w)?[a,b]:null
+    if(!line)return null
+    for(let j=1;j<line.length;j++)edges.push({a:line[j-1],b:line[j],w,level:levels[i-1]})
+  }
+  return edges
+}
+function compareDirect(expected,submitted,levels){
+  const filed=routeEdges(submitted,levels),published=routeEdges(expected)
+  if(!filed||!published)return null
+  const differences=[]
+  let i=0,j=0,review=false
+  while(i<filed.length&&j<published.length){
+    const f=filed[i],s=published[j]
+    if(f.a!==s.a)return null
+    if(s.w==='<FRA>'){
+      while(filed[i]?.w==='DCT'&&filed[i].b!==s.b)i++
+      if(filed[i]?.w!=='DCT'||filed[i].b!==s.b)return null
+      i++;j++;continue
+    }
+    if(f.w===s.w){
+      if(f.b!==s.b)return null
+      i++;j++;continue
+    }
+    const directFiled=f.w==='DCT'
+    if(!directFiled&&s.w!=='DCT')return null
+    const direct=directFiled?f:s,airway=directFiled?s.w:f.w
+    const track=[direct.a]
+    do{
+      const leg=directFiled?published[j++]:filed[i++]
+      if(!leg||leg.w!==airway)return null
+      const rule=segmentRules(airway,leg.a,leg.b)
+      const level=directFiled?direct.level:leg.level
+      if(!rule.permitted?.includes(level))return null
+      if(rule.review)review=true
+      track.push(leg.b)
+    }while(track.at(-1)!==direct.b)
+    if(!followsDirect(track))return null
+    const via=track.length>2?' via '+track.slice(1,-1).join(' → '):''
+    differences.push((directFiled?'Filed ':'SRD ')+direct.a+' DCT '+direct.b+' follows '+airway+via)
+    if(directFiled)i++;else j++
+  }
+  if(i!==filed.length||j!==published.length||!differences.length)return null
+  return differences.join('. ')+'. Verify DCT eligibility'+(review?' and altitude limits':'')+'.'
+}
 function check(f={}){
   const filed=profile(f.route,f.altitude,f.flight_rules)
   const {t,levels,changes}=filed, legs=[],unknown=[]
   const rows=own(standards,f.departure)?standards[f.departure]:[]
   const domestic=rows.filter(r=>r[0]===f.arrival)
   const exits=rows.length&&!domestic.length?airwayExits(t,rows):new Map()
+  const directCandidates=new Map()
   const matches=[],fra=new Set(),bands=new Map(),coverage=new Map()
   for(const row of rows){
     const [end,s]=row
@@ -206,6 +280,11 @@ function check(f={}){
       if(expected.length>1&&expected.at(-1)==='DCT'&&prefix.at(-1)!=='DCT')expected.pop()
     }
     const indices=matchRoute(expected,prefix,end===f.arrival)
+    if(!indices&&prefix[0]===expected[0]&&(prefix.includes('DCT')||expected.includes('DCT'))){
+      const length=end===f.arrival?prefix.length:coverage.get(end)
+      const comparison=compareDirect(expected,prefix.slice(0,length),levels)
+      if(comparison)directCandidates.set(row,comparison)
+    }
     if(indices){
       matches.push(row)
       coverage.set(end,indices.length)
@@ -261,6 +340,8 @@ function check(f={}){
   const priority=row=>rank[bands.get(row).state]+(seriesIssues.has(row)?1.5:0)
   options.sort((a,b)=>priority(a)-priority(b)||
     preference(a)-preference(b))
+  const equivalent=!matches.length&&options.find(row=>directCandidates.has(row)&&
+    bands.get(row).state!=='bad'&&!seriesIssues.has(row))
   let last=-1
   t.forEach((x,i)=>{
     if(!own(points,x)){
@@ -271,7 +352,9 @@ function check(f={}){
       const a=t[last],via=t.slice(last+1,i),w=via.join(' ')
       const tested=via.length===1&&own(ways,w)
       const line=tested&&path(a,w,x)
-      const vertical=line?assess(airwayRules(w,line),levels[last]):null
+      const rules=line?airwayRules(w,line):[]
+      const vertical=line?assess(rules,levels[last]):null
+      if(vertical)vertical.range=airwayDisplay(line,rules)
       if(vertical?.state==='bad'&&!vertical.direction&&!vertical.series){
         vertical.state='skip'
         const initial=vertical.maximum&&own(airports,f.departure)&&!changes.some(c=>c.i<=last)&&
@@ -279,7 +362,7 @@ function check(f={}){
         vertical.initial=Boolean(initial)
         if(vertical.maximum){
           const supported=initial&&matches.some(r=>r[2]!=='MC'&&bands.get(r).state==='ok')
-          vertical.text='Max cruise '+showLevel(vertical.maximum)+' · '+(supported?'Consistent with departure climb':
+          vertical.text=(supported?'Consistent with departure climb':
             initial?'Possible departure climb':'Review climb or descent')
           if(supported)vertical.state='ok'
         }else vertical.text+=' · review level'
@@ -293,7 +376,7 @@ function check(f={}){
   })
   const status=!t.length?'No route':legs.some(l=>l.state==='bad')?'Airway gap':
     legs.some(l=>l.vertical?.direction)?'Wrong direction':
-    matches.length?(matches.some(r=>r[0]===f.arrival)?'SRD match':'SRD match (Exit)'):deviation?'SRD deviation':'Review'
+    equivalent?'SRD equivalent (DCT)':matches.length?(matches.some(r=>r[0]===f.arrival)?'SRD match':'SRD match (Exit)'):deviation?'SRD deviation':'Review'
   const relevant=matches.filter(r=>r[0]===matches[0][0])
   const conflict=relevant.length&&relevant.every(r=>bands.get(r).state==='bad')
   const mcReview=relevant.length&&relevant.every(r=>r[2]==='MC'&&bands.get(r).state!=='ok')
@@ -302,7 +385,7 @@ function check(f={}){
   const issue=seriesIssues.get(relevant[0])
   const summary=issue&&status.startsWith('SRD match')?'Level mismatch':transition?'Airway transition mismatch':
     status.startsWith('SRD match')?(conflict?'Level mismatch':mcReview?'MC review':status):status
-  return {status:summary,seriesIssues,issue,transition,legs,unknown,matches,options,deviation,t,bands,changes,exitNote,exits}
+  return {status:summary,seriesIssues,issue,transition,legs,unknown,matches,options,equivalent,deviation:directCandidates.get(equivalent)||deviation,t,bands,changes,exitNote,exits}
 }
 
 

@@ -36,6 +36,8 @@
     <dd>The routing matches a Standard Route Document entry to the destination or only to the indicated exit. Check level messages and notes separately.</dd>
     <dt class="skip">Review / SRD deviation / No route</dt>
     <dd>The checker could not confirm the routing. Check inferred exits, missing fixes and alternatives before requesting a change.</dd>
+    <dt class="skip">SRD equivalent (DCT)</dt>
+    <dd>One route uses DCT where the other follows an airway. Intermediate fixes lie within 0.1 NM of the direct track. Check direct routing permission and any outstanding restrictions.</dd>
     <dt class="skip">Airway transition mismatch</dt>
     <dd>The fixes agree, but the filed change between airways occurs at a different fix.</dd>
     <dt class="skip">MC review</dt>
@@ -43,6 +45,8 @@
     <dt class="bad">Level mismatch / Wrong direction / Airway gap</dt>
     <dd>Review the filed level, direction or airway connection. A cruise level above an early segment may reflect a departure climb.</dd>
   </dl>
+  <h3>Airway levels</h3>
+  <p>Each named airway shows the published cruising level range and odd or even series for the direction flown. Changes along a leg are labelled by fix. The checker uses explicit flight level series even when the airway base is in feet. Check separate minimum altitudes and local transition conditions manually.</p>
   <h3>Compare and copy</h3>
   <p>Hold Compare to see the original filed route in amber under that SRD. Release to hide it. You can also hold Space or Enter with the button focused.</p>
   <p>Show route draws a purple alternative. Copy SRD copies the published routing with its endpoint. Copy Full joins the alternative to the onward filing. Check the smaller preview before pasting, especially inferred joins and free route airspace (&lt;FRA&gt;) replaced with DCT.</p>

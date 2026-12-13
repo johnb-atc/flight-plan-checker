@@ -17,19 +17,48 @@ function segmentRules(w,a,b){
   const dir=pairs[id][0]===a?'FORWARD':'BACKWARD'
   const layers=data.layers.filter(l=>l[0]===dir)
   if(!layers.length)return {key,error:'Wrong direction'}
-  if(!data.bounds.every(Number.isFinite)||data.mea!=null)return review('Check altitude and transition limits')
+  // A feet-based airway floor does not invalidate an explicit FL series.
+  const [lower,upper]=data.bounds
+  const feetFloor=Array.isArray(lower)&&lower[1]==='FT'&&lower[2]==='MSL'
+  if(!Number.isFinite(upper)||(!Number.isFinite(lower)&&!feetFloor))
+    return review('Unresolved airway limits')
   if(layers.some(([,status,lo,hi,series])=>status!=='OPEN'||!series||!Number.isFinite(lo)||!Number.isFinite(hi)))
     return review('Conditional or incomplete level data')
-  const [base,top]=data.bounds
+  const [base,top]=data.bounds.map((v,i)=>Number.isFinite(v)?v:(i?Infinity:0))
   const permitted=cruiseLevels.filter(fl=>fl>=base&&fl<=top&&
     layers.some(([,status,lo,hi,series])=>fl>=lo&&fl<=hi&&seriesAt(fl)===series))
   if(!permitted.length)return review('No resolved level series')
   const rule={key,permitted}
+  if(data.mea)rule.review='Check separate minimum en-route altitude ('+data.mea.slice(0,2).join(' ')+')'
   segmentCache.set(key,rule)
   return rule
 }
 function airwayRules(w,line){
   return line.slice(1).map((b,i)=>segmentRules(w,line[i],b))
+}
+// Preserve breaks in a series and the different spacing above FL410.
+function seriesLabel(levels){
+  const spans=[]
+  for(const series of ['odd','even']){
+    let span=null
+    for(const fl of cruiseLevels){
+      if(seriesAt(fl)!==series)continue
+      if(!levels.includes(fl)){span=null;continue}
+      if(!span){span={start:fl,end:fl,series};spans.push(span)}
+      span.end=fl
+    }
+  }
+  return spans.sort((a,b)=>a.start-b.start).map(({start,end,series})=>
+    showLevel(start)+(end===start?'':'–'+showLevel(end).slice(2))+' '+series).join(', ')
+}
+function airwayDisplay(line,rules){
+  const groups=[]
+  rules.forEach((rule,i)=>{
+    const label=rule.permitted?seriesLabel(rule.permitted):rule.error||'Level data unavailable'
+    if(groups.at(-1)?.label===label)groups.at(-1).end=line[i+1]
+    else groups.push({start:line[i],end:line[i+1],label})
+  })
+  return groups.map(g=>(groups.length>1?g.start+'–'+g.end+' ':'')+g.label).join(' · ')
 }
 function seriesConflict(rules,level){
   const filed=seriesAt(level)
@@ -53,7 +82,7 @@ function assess(rules,level){
 
     if(r.review||level==null){
       pending??={state:'skip',text:r.key+' · '+(r.review||'Level unknown')}
-      continue
+      if(!r.permitted||level==null)continue
     }
     const levels=r.permitted
     if(!levels.includes(level)){
