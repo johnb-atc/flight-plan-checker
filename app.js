@@ -23,12 +23,68 @@ function reviewButton(p,f){
   return '<button class="review-action" title="Local to this tab. No clearance is sent.">'+
     (done?'Undo acceptance':'Accept route')+'</button>'
 }
+const notesKey='ground.controllerNotes'
+let notes=new Map()
+try{notes=new Map(JSON.parse(sessionStorage.getItem(notesKey)||'[]'))}catch{}
+const openNotes=new Set()
+function noteKey(p){
+  return JSON.stringify([p.exampleRating?'example':'live',p.cid,p.callsign,p.logon_time])
+}
+function saveNotes(){
+  try{sessionStorage.setItem(notesKey,JSON.stringify([...notes]))}catch{}
+}
+function trafficCard(p,button){
+  const card=document.createElement('div'),toggle=document.createElement('button')
+  const box=document.createElement('textarea'),key=noteKey(p)
+  card.className='traffic-card'
+  button.className=button.className?'flight active':'flight'
+  toggle.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 2h14v11l-5 5H3z M12 18v-5h5 M6 6h8 M6 10h6"/></svg>'
+  box.noteKey=key
+  box.rows=2
+  box.placeholder='Private note for '+p.callsign
+  box.ariaLabel=box.placeholder
+  box.value=notes.get(key)||''
+  box.hidden=!openNotes.has(key)
+  function update(){
+    toggle.className='note-toggle'+(notes.has(key)?' has-note':'')
+    toggle.ariaExpanded=String(!box.hidden)
+    toggle.title=toggle.ariaLabel=(box.hidden?(notes.has(key)?'Show':'Add'):'Hide')+' note for '+p.callsign
+  }
+  toggle.onclick=()=>{
+    box.hidden=!box.hidden
+    if(box.hidden)openNotes.delete(key)
+    else{openNotes.add(key);box.focus()}
+    update()
+  }
+  box.oninput=()=>{
+    if(box.value.trim())notes.set(key,box.value)
+    else notes.delete(key)
+    saveNotes()
+    update()
+  }
+  box.onkeydown=e=>{
+    if(e.key==='Escape'){toggle.click();toggle.focus()}
+  }
+  update()
+  card.append(button,toggle,box)
+  return card
+}
 function loadFeed(data){
   const time=Date.parse(data.general.update_timestamp)
   if(!Array.isArray(data.pilots)||!time)throw Error('Feed format')
   ratings=new Map((data.pilot_ratings||[]).map(r=>[r.id,r]))
   pilots=data.pilots
   stamp=time
+  if(notes.size||openNotes.size){
+    const connected=new Set(pilots.map(noteKey))
+    for(const key of [...notes.keys(),...openNotes]){
+      if(!key.startsWith('["example"')&&!connected.has(key)){
+        notes.delete(key)
+        openNotes.delete(key)
+      }
+    }
+    saveNotes()
+  }
   if(accepted.size){
     const live=new Set(pilots.map(p=>reviewKey(p,p.flight_plan)))
     for(const key of accepted)if(!live.has(key))accepted.delete(key)
@@ -117,13 +173,48 @@ function fullRoute(s,end,filed,crossing){
 }
 function standardLine(s,end,index,filed,crossing){
   const full=fullRoute(s,end,filed,crossing)
+  const compare=filed?.trim()?'<button class="compare" title="Hold to compare the filed route" aria-pressed="false">Compare</button>':''
+  const original=compare?'<span class="route-label filed">Filed:</span><code class="filed">'+esc(filed)+'</code>':''
   const combined=full?'<span class="route-label">Full:</span><code class="full-route">'+esc(full)+'</code><button class="copy" aria-live="polite">Copy Full</button>':''
   const hint=(full&&s.includes('<FRA>')?'<div class="muted">Full copy uses DCT for &lt;FRA&gt; · verify direct routing</div>':'')+
     (full&&crossing?.inferred?'<div class="skip">Inferred join · verify '+esc([end,crossing.w,crossing.b].join(' '))+'</div>':'')
   const active=index===overlay
   const toggle=index===undefined?'':'<button class="proposal" data-index="'+index+'" aria-pressed="'+active+'">'+(active?'Hide route':'Show route')+'</button>'
-  return '<div class="standard"><span class="route-label">SRD:</span><code>'+esc(standardRoute(s,end))+'</code><button class="copy" aria-live="polite">Copy SRD</button>'+toggle+combined+'</div>'+hint
+  return '<div class="standard"><span class="route-label">SRD:</span><code>'+esc(standardRoute(s,end))+'</code><button class="copy" aria-live="polite">Copy SRD</button><div class="route-actions">'+compare+toggle+'</div>'+original+combined+'</div>'+hint
 }
+let comparison=null,refreshPending=false
+function beginComparison(button,input){
+  if(comparison)return
+  comparison={button,input}
+  button.setAttribute('aria-pressed','true')
+  button.closest('.standard').classList.add('comparing')
+}
+function endComparison(input){
+  if(!comparison||comparison.input!==input)return
+  const {button}=comparison
+  comparison=null
+  button.setAttribute('aria-pressed','false')
+  button.closest('.standard')?.classList.remove('comparing')
+  if(refreshPending)render()
+}
+const panelEvents=$('detail')
+panelEvents.onpointerdown=e=>{
+  if(e.button!==0||!e.target.matches('button.compare'))return
+  e.target.setPointerCapture(e.pointerId)
+  beginComparison(e.target,e.pointerId)
+}
+panelEvents.onpointerup=panelEvents.onpointercancel=panelEvents.onlostpointercapture=e=>endComparison(e.pointerId)
+panelEvents.onkeydown=e=>{
+  if(!e.target.matches('button.compare')||![' ','Enter'].includes(e.key))return
+  e.preventDefault()
+  if(!e.repeat)beginComparison(e.target,e.key)
+}
+panelEvents.onkeyup=e=>endComparison(e.key)
+panelEvents.onfocusout=e=>{
+  if(e.target===comparison?.button&&typeof comparison.input==='string')endComparison(comparison.input)
+}
+globalThis.addEventListener?.('blur',()=>endComparison(comparison?.input))
+panelEvents.oncontextmenu=e=>{if(e.target.matches('button.compare'))e.preventDefault()}
 $('detail').onclick=async ({target})=>{
   if(target.matches('button.review-action')&&currentReview){
     const marks=reviews()
@@ -160,6 +251,22 @@ function remarks(text,index,open=false){
   const body=notes.map(n=>'<p>'+esc(db.notes[n]?.join(' ')||'Check the SRD notes for '+n)+'</p>').join('')
   return '<details class="skip" data-row="'+index+'"'+(open?' open':'')+'><summary>Review · '+esc(text)+'</summary>'+body+'</details>'
 }
+function filterStandards(input){
+  const terms=input.value.trim().toUpperCase().split(/\s+/).filter(Boolean)
+  const rows=$('detail').querySelectorAll('.srd-entry')
+  let count=0
+  rows.forEach((entry,i)=>{
+    const [end,s,lo,hi,star,notes]=previousOptions[i]
+    const text=[s,end,star,lo,hi,notes].join(' ').toUpperCase()
+    entry.hidden=!terms.every(term=>text.includes(term))
+    if(!entry.hidden)count++
+  })
+  input.previousElementSibling.textContent='Standard routes · '+(terms.length?count+' / ':'')+rows.length
+  $('srd-empty').hidden=!!count
+}
+panelEvents.oninput=e=>{
+  if(e.target.id==='srd-search')filterStandards(e.target)
+}
 function detail(p,f,c,expanded=new Set()){
   const matched=new Set(c.matches)
   const options=c.options
@@ -172,27 +279,32 @@ function detail(p,f,c,expanded=new Set()){
   const proposal=row?check({route:own(airports,row[0])?row[1]:standardRoute(row[1],row[0])}):null
   return '<h2>'+esc(p.callsign)+' · '+esc(f.departure||'—')+' → '+esc(f.arrival||'—')+'</h2>'+
     esc(p.name)+' · CID '+esc(p.cid)+' · '+esc(f.aircraft_short||f.aircraft||'Unknown type')+' · '+p.groundspeed+' kt'+pilotInfo(p,true)+
-    '<div class="review-row"><h3>Filed route · '+esc(f.flight_rules||'—')+' · '+esc(f.altitude||'—')+'</h3>'+
+    '<div class="review-row"><h3>Filed route · '+esc(f.flight_rules||'—')+' · '+esc(cruise(f.altitude,f.flight_rules))+'</h3>'+
     (reviews().has(reviewKey(p,f))?'<strong class="accepted">✓ Accepted</strong>':'')+
     reviewButton(p,f)+'</div><code>'+esc(f.route||'No filed route')+'</code>'+
-    '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.transition?esc(c.transition):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
+    '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.issue?esc(c.issue.text):c.transition?esc(c.transition):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
     (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+'<h3>UK airway check</h3>'+
     (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
     (c.legs.map(l=>'<div class="'+(l.vertical?.state||l.state)+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+' · Filed '+showLevel(l.level)+' · '+esc(l.vertical?.text||({bad:'No connected path on this airway',skip:'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
     (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')+
-    '<h3>Standard routes · '+options.length+'</h3>'+
+    '<div class="srd-heading"><h3>Standard routes · '+options.length+'</h3>'+
+    (options.length?'<input id="srd-search" type="search" placeholder="Filter routes…" aria-label="Filter standard routes" autocomplete="off">':'')+
+    '</div><p id="srd-empty" class="muted" hidden>No standard routes match this search.</p>'+
     (options.map((row,index)=>{
       const [end,s,lo,hi,star]=row
-      const band=c.bands.get(row)
+      const band=c.seriesIssues.get(row)||c.bands.get(row)
       const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':'Filed match (routing only)'):'Alternative'
-      return standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end))+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+' · STAR '+esc(star||'—')+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))
+      return '<div class="srd-entry">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end))+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+' · STAR '+esc(star||'—')+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
     }).join('')||'No matching entry or airport pair')
 }
-function cruise(value){
+function cruise(value,rules){
+  if(shortLevel(String(value??"").trim(),rules))return showLevel(Number(value))
   const raw=String(value??'').trim()
   return /^\d+$/.test(raw)?Number(raw).toLocaleString('en-GB')+' ft':raw||'—'
 }
 function render(){
+  comparison=null
+  refreshPending=false
   // Keep the SRD row itself so a level change can reorder the alternatives.
   const expanded=new Set(Array.from($('detail').querySelectorAll('details[open][data-row]'),
     el=>previousOptions[el.dataset.row]))
@@ -210,17 +322,43 @@ function render(){
   }).sort((a,b)=>a.callsign.localeCompare(b.callsign))
   if(!rows.some(p=>p.callsign===selected))selected=rows[0]?.callsign
   $('count').textContent=rows.length
+  const editing=document.activeElement
+  const oldSearch=$('srd-search')
+  const oldFlight=overlayFlight
+  const detailScroll=$('detail').scrollTop
+  const scroll=$('list').scrollTop
   $('list').replaceChildren()
   $('detail').textContent=rows.length?'':q?'No matching traffic.':error?'Feed unavailable. Try examples.':!stamp?'Waiting for traffic…':departures?'No filed departures detected on the ground.':'No estimated ground traffic.'
   for(const p of rows){
     const f=p.flight_plan||{},c=check(f),b=document.createElement('button')
     const done=reviews().has(reviewKey(p,f))
-    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+(done?'ok':tone(c.status))+'">'+c.status+(done?' · ✓ Accepted':'')+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude))+'</div>'+pilotInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
+    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+(done?'ok':tone(c.status))+'">'+c.status+(done?' · ✓ Accepted':'')+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude,f.flight_rules))+'</div>'+pilotInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
 
-    if(selected===p.callsign){b.className='active';$('detail').innerHTML=detail(p,f,c,expanded)}
+    if(selected===p.callsign){
+      b.className='active'
+      $('detail').innerHTML=detail(p,f,c,expanded)
+      const input=$('srd-search')
+      if(input&&oldSearch&&oldFlight===overlayFlight){
+        input.value=oldSearch.value
+        if(input.value)filterStandards(input)
+        if(editing===oldSearch){
+          input.focus({preventScroll:true})
+          input.setSelectionRange(oldSearch.selectionStart,oldSearch.selectionEnd)
+        }
+        $('detail').scrollTop=detailScroll
+      }
+    }
     b.onclick=()=>{selected=p.callsign;render()}
-    $('list').append(b)
+    const card=trafficCard(p,b)
+    $('list').append(card)
+    if(editing?.noteKey===noteKey(p)){
+      const box=card.lastElementChild
+      box.focus({preventScroll:true})
+      box.setSelectionRange(editing.selectionStart,editing.selectionEnd,editing.selectionDirection)
+      box.scrollTop=editing.scrollTop
+    }
   }
+  $('list').scrollTop=scroll
 }
 function statusLine(){
   const stale=error||Date.now()-stamp>60000
@@ -233,7 +371,10 @@ async function poll(){
     if(!res.ok)throw Error(res.status)
     loadFeed(await res.json());error=false
   }catch{error=true}
-  statusLine();if(!demo)render()
+  statusLine()
+  // Keep the captured button in the DOM until the controller releases it.
+  if(comparison&&!demo)refreshPending=true
+  else if(!demo)render()
 }
 let previous
 $('mode').onclick=()=>{

@@ -31,10 +31,26 @@ function segmentRules(w,a,b){
 function airwayRules(w,line){
   return line.slice(1).map((b,i)=>segmentRules(w,line[i],b))
 }
+function seriesConflict(rules,level){
+  const filed=seriesAt(level)
+  if(!filed)return null
+  for(const r of rules){
+    const levels=r.permitted
+    if(!levels||level<=levels[0]||level>=levels.at(-1)||levels.includes(level))continue
+    const series=seriesAt(levels[0])
+    if(series!==filed&&levels.every(fl=>seriesAt(fl)===series))
+      return {state:'bad',series,text:r.key+' · '+series+' flight level required, filed '+showLevel(level)}
+  }
+  return null
+}
 function assess(rules,level){
+  const wrong=rules.find(r=>r.error)
+  if(wrong)return {state:'bad',direction:true,text:wrong.key+' · '+wrong.error}
+  const conflict=seriesConflict(rules,level)
+  if(conflict)return conflict
   let pending
   for(const r of rules){
-    if(r.error)return {state:'bad',direction:true,text:r.key+' · '+r.error}
+
     if(r.review||level==null){
       pending??={state:'skip',text:r.key+' · '+(r.review||'Level unknown')}
       continue

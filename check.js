@@ -41,20 +41,25 @@ function matchRoute(expected,t,full){
   }
   return full&&j!==t.length?null:{fra,length:j}
 }
-function flightLevel(value){
+// Controllers may amend an IFR cruise field using a bare FL instead of feet.
+function shortLevel(raw,rules){
+  return (!rules||rules==='I'||rules==='Y')&&/^\d{2,3}$/.test(raw)&&Number(raw)>=10&&Number(raw)<=660
+}
+function flightLevel(value,rules){
+  if(shortLevel(String(value??'').trim(),rules))return Number(value)
   const raw=String(value??'').trim().toUpperCase()
   const level=raw.match(/^(?:FL?|A)(\d{2,3})$/)
   if(level)return Number(level[1])||null
   return /^\d+$/.test(raw)&&Number(raw)>0?Number(raw)/100:null
 }
-function profile(route,altitude){
+function profile(route,altitude,rules){
   const t=tokens(route)
   const raw=(route||'').trim().toUpperCase().split(/\s+/)
   // Ignore boundary procedure names only when the adjacent fix confirms the stem.
   const procedure=(name,fix)=>own(points,fix)&&name===fix+name.slice(-2)&&/\d[A-Z]$/.test(name)
   if(t.length>1&&procedure(t[0],t[1])){t.shift();raw.shift()}
   if(t.length>1&&procedure(t.at(-1),t.at(-2)))t.pop()
-  let level=flightLevel(altitude)
+  let level=flightLevel(altitude,rules)
   const changes=[]
   const levels=t.map((fix,i)=>{
     const suffix=raw[i].split('/')[1]?.replace(/^(?:[NK]\d{4}|M\d{3})/,'')
@@ -174,7 +179,7 @@ function transitionWarning(t,end,length,options,bands){
     ' at '+current.at+'. At the filed level, the SRD places this transition at '+[...locations].join(' or ')+'.'
 }
 function check(f={}){
-  const filed=profile(f.route,f.altitude)
+  const filed=profile(f.route,f.altitude,f.flight_rules)
   const {t,levels,changes}=filed, legs=[],unknown=[]
   const rows=own(standards,f.departure)?standards[f.departure]:[]
   const domestic=rows.filter(r=>r[0]===f.arrival)
@@ -231,7 +236,30 @@ function check(f={}){
   const first=departureFix(t[0])
   const preference=row=>matches.includes(row)?0:
     first&&departureFix(tokens(row[1])[0])===first?1:2
-  options.sort((a,b)=>rank[bands.get(a).state]-rank[bands.get(b).state]||
+  // Check the directional series separately from the SRD's numeric range.
+  const seriesIssues=new Map()
+  if(!f.flight_rules||f.flight_rules==='I'){
+    for(const row of options){
+      if(bands.get(row).state!=='ok')continue
+      const length=coverage.get(row[0])??t.length
+      const full=row[0]===f.arrival
+      const route=matches.includes(row)?t.slice(0,full?length:length-1):tokens(row[1])
+      if(!full&&route.at(-1)!==row[0])route.push(row[0])
+      const steps=changes.filter(c=>c.i<length-(full?0:1))
+      let level=levels[0],step=0
+      for(let i=0;i+2<route.length;i++){
+        if(steps[step]?.fix===route[i])level=steps[step++].level
+        const w=route[i+1]
+        if(!own(ways,w))continue
+        const line=path(route[i],w,route[i+2])
+        if(!line)continue
+        const mismatch=seriesConflict(airwayRules(w,line),level)
+        if(mismatch){seriesIssues.set(row,mismatch);break}
+      }
+    }
+  }
+  const priority=row=>rank[bands.get(row).state]+(seriesIssues.has(row)?1.5:0)
+  options.sort((a,b)=>priority(a)-priority(b)||
     preference(a)-preference(b))
   let last=-1
   t.forEach((x,i)=>{
@@ -244,7 +272,7 @@ function check(f={}){
       const tested=via.length===1&&own(ways,w)
       const line=tested&&path(a,w,x)
       const vertical=line?assess(airwayRules(w,line),levels[last]):null
-      if(vertical?.state==='bad'&&!vertical.direction){
+      if(vertical?.state==='bad'&&!vertical.direction&&!vertical.series){
         vertical.state='skip'
         const initial=vertical.maximum&&own(airports,f.departure)&&!changes.some(c=>c.i<=last)&&
           legs.every(l=>l.vertical?.initial)
@@ -271,9 +299,10 @@ function check(f={}){
   const mcReview=relevant.length&&relevant.every(r=>r[2]==='MC'&&bands.get(r).state!=='ok')
   const transition=conflict&&status==='SRD match (Exit)'?
     transitionWarning(t,relevant[0][0],coverage.get(relevant[0][0]),options,bands):''
-  const summary=transition?'Airway transition mismatch':
+  const issue=seriesIssues.get(relevant[0])
+  const summary=issue&&status.startsWith('SRD match')?'Level mismatch':transition?'Airway transition mismatch':
     status.startsWith('SRD match')?(conflict?'Level mismatch':mcReview?'MC review':status):status
-  return {status:summary,transition,legs,unknown,matches,options,deviation,t,bands,changes,exitNote,exits}
+  return {status:summary,seriesIssues,issue,transition,legs,unknown,matches,options,deviation,t,bands,changes,exitNote,exits}
 }
 
 
