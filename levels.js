@@ -28,7 +28,10 @@ function segmentRules(w,a,b){
   const permitted=cruiseLevels.filter(fl=>fl>=base&&fl<=top&&
     layers.some(([,status,lo,hi,series])=>fl>=lo&&fl<=hi&&seriesAt(fl)===series))
   if(!permitted.length)return review('No resolved level series')
-  const rule={key,permitted}
+  const bands=layers.map(([,status,lo,hi,series])=>({
+    lo:Math.max(base,lo),hi:Math.min(top,hi),series
+  })).filter(b=>b.lo<=b.hi).sort((a,b)=>a.lo-b.lo)
+  const rule={key,permitted,bands}
   if(data.mea)rule.review='Check separate minimum en-route altitude ('+data.mea.slice(0,2).join(' ')+')'
   segmentCache.set(key,rule)
   return rule
@@ -66,9 +69,12 @@ function seriesConflict(rules,level){
   for(const r of rules){
     const levels=r.permitted
     if(!levels||level<=levels[0]||level>=levels.at(-1)||levels.includes(level))continue
-    const series=seriesAt(levels[0])
-    if(series!==filed&&levels.every(fl=>seriesAt(fl)===series))
-      return {state:'bad',series,text:r.key+' · '+series+' flight level required, filed '+showLevel(level)}
+    const active=r.bands.filter(b=>level>=b.lo&&level<=b.hi)
+    if(active.length&&active.every(b=>b.series!==filed)){
+      const {series,lo,hi}=active[0]
+      return {state:'bad',series,text:r.key+' · '+series+' flight level required ('+
+        showLevel(lo)+'–'+showLevel(hi)+'), filed '+showLevel(level)}
+    }
   }
   return null
 }

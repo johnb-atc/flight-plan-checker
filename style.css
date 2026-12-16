@@ -51,6 +51,13 @@ svg{display:block;width:100%;height:auto;max-height:clamp(220px,33vh,340px);back
 text{fill:#eef6ff;font:bold 14px monospace;paint-order:stroke;stroke:#091625;stroke-width:4}
 footer{margin:5px 0;line-height:1.3}
 @media(max-width:850px){.grid{grid-template-columns:100%}header{flex-wrap:wrap}#list{max-height:40vh}label{max-width:100%}}
+#flight-profile{margin-top:8px;border:1px solid #344862;border-radius:6px;background:#0d1929}
+#flight-profile summary{padding:6px 9px;font-weight:600;color:#bdd8ef}
+#flight-profile .muted{padding:5px 9px 7px}
+.profile-scroll{overflow-x:auto}
+.profile-scroll svg{display:block;max-height:none;margin:0;border-radius:0}
+.profile-scroll text{font:600 12px Consolas,monospace;stroke-width:3}
+.boundary-key{color:#ffce64;font-size:12px}
 .fra{color:#85bdff}
 .srd-heading{display:flex;align-items:center;gap:8px;margin:10px 0 4px}
 .srd-heading h3{margin:0;white-space:nowrap}
@@ -64,6 +71,9 @@ footer{margin:5px 0;line-height:1.3}
 .route-actions{display:flex;gap:4px;flex-wrap:wrap}
 .standard .filed{display:none;color:#ffc879}
 .standard.comparing .filed{display:block}
+.standard mark{background:none;color:inherit}
+.standard.comparing mark{background:#164875;color:#dbf1ff;border-bottom:2px solid #74c7ff;border-radius:2px}
+.standard.comparing .filed mark{background:#673e12;color:#fff1ce;border-bottom-color:#ffbd52}
 .standard code.filed{grid-column:2/-1}
 .compare{touch-action:none;user-select:none;color:#ffc879}
 .compare[aria-pressed=true]{background:#533b1d;border-color:#ffc879}

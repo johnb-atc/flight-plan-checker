@@ -72,7 +72,25 @@ function profile(route,altitude,rules){
   return {t,levels,changes}
 }
 const showLevel=n=>n==null?'Level unknown':'FL'+String(n).padStart(3,'0')
-function bandCheck(row,profile,length,full){
+// Advisory only. Require a whole, verified departure airway below the SRD floor.
+function departureClimb(t,starts,lo,hi){
+  const [initial,climb]=starts
+  if(!climb||initial.level==null||initial.level>=lo||!Number.isFinite(lo)||
+    !starts.slice(1).every(c=>c.level!=null&&c.level>=lo&&c.level<=hi))return
+  const w=t[1]
+  if(!own(ways,w)||climb.i%2||climb.i<2)return
+  for(let i=0;i<climb.i;i+=2){
+    if(t[i+1]!==w)return
+    const line=path(t[i],w,t[i+2])
+    if(!line||line.length<2)return
+    const rules=airwayRules(w,line)
+    if(assess(rules,initial.level).state!=='ok'||rules.some(r=>r.bands.some(b=>b.hi>=lo)))return
+  }
+  return {state:'skip',climbFix:climb.fix,text:showLevel(initial.level)+' complies with '+w+
+    ' below the SRD minimum '+showLevel(lo)+'. Planned climb to '+showLevel(climb.level)+
+    ' at '+climb.fix+' is within the SRD band. Review departure level.'}
+}
+function bandCheck(row,profile,length,full,matched=false){
   const [,,lo,hi]=row
   // The outgoing leg at an exit belongs to the next route section.
   const stop=full?length:length-1
@@ -80,7 +98,11 @@ function bandCheck(row,profile,length,full){
   if(stop<=0)return {state:'skip',text:'No level coverage'}
   const starts=[{i:0,fix:t[0],level:levels[0]},...changes.filter(c=>c.i>0&&c.i<stop)]
   const errors=starts.filter(({level})=>level!=null&&(level>hi||level<lo))
-  if(errors.length)return {state:'bad',text:'Outside band · '+errors.map(c=>showLevel(c.level)+' from '+c.fix).join(', ')}
+  if(matched&&errors.length===1&&errors[0]===starts[0]){
+    const advisory=departureClimb(t,starts,lo,hi)
+    if(advisory)return advisory
+  }
+  if(errors.length)return {state:'bad',text:row[0]+' SRD '+(errors.every(c=>c.level>hi)?'maximum '+showLevel(hi):errors.every(c=>c.level<lo)?'minimum '+showLevel(lo):showLevel(lo)+'–'+showLevel(hi))+' · '+errors.map(c=>showLevel(c.level)+' from '+c.fix).join(', ')}
   if(starts.some(c=>c.level==null))return {state:'skip',text:'Level unknown'}
   if(lo==='MC')return minimumCruise(row,profile,stop,full)
   return {state:'ok',text:'Within level band'}
@@ -296,7 +318,7 @@ function check(f={}){
     if(!full&&!coverage.has(row[0]))continue
     const length=coverage.get(row[0])??t.length
     const missingChange=!matches.includes(row)&&changes.some(c=>c.i<length-(full?0:1)&&!tokens(row[1]).includes(c.fix))
-    bands.set(row,missingChange?{state:'skip',text:'Level change off alternative · review'}:bandCheck(row,filed,length,full))
+    bands.set(row,missingChange?{state:'skip',text:'Level change off alternative · review'}:bandCheck(row,filed,length,full,matches.includes(row)&&own(airports,f.departure)))
   }
   matches.sort((a,b)=>Number(b[0]===f.arrival)-Number(a[0]===f.arrival))
   const alternatives=rows.filter(row=>!matches.includes(row)&&
@@ -319,7 +341,7 @@ function check(f={}){
   const seriesIssues=new Map()
   if(!f.flight_rules||f.flight_rules==='I'){
     for(const row of options){
-      if(bands.get(row).state!=='ok')continue
+      if(!matches.includes(row)&&bands.get(row).state!=='ok')continue
       const length=coverage.get(row[0])??t.length
       const full=row[0]===f.arrival
       const route=matches.includes(row)?t.slice(0,full?length:length-1):tokens(row[1])
@@ -337,8 +359,10 @@ function check(f={}){
       }
     }
   }
-  const priority=row=>rank[bands.get(row).state]+(seriesIssues.has(row)?1.5:0)
-  options.sort((a,b)=>priority(a)-priority(b)||
+  // Count a level conflict once, even when both the SRD and airway flag it.
+  const priority=row=>Math.max(rank[bands.get(row).state],seriesIssues.has(row)?1.5:0)
+  options.sort((a,b)=>Number(b[0]===f.arrival)-Number(a[0]===f.arrival)||
+    priority(a)-priority(b)||
     preference(a)-preference(b))
   const equivalent=!matches.length&&options.find(row=>directCandidates.has(row)&&
     bands.get(row).state!=='bad'&&!seriesIssues.has(row))
@@ -382,10 +406,16 @@ function check(f={}){
   const mcReview=relevant.length&&relevant.every(r=>r[2]==='MC'&&bands.get(r).state!=='ok')
   const transition=conflict&&status==='SRD match (Exit)'?
     transitionWarning(t,relevant[0][0],coverage.get(relevant[0][0]),options,bands):''
-  const issue=seriesIssues.get(relevant[0])
-  const summary=issue&&status.startsWith('SRD match')?'Level mismatch':transition?'Airway transition mismatch':
+  const issue=relevant.map(r=>seriesIssues.get(r)).find(Boolean)
+  const departureReview=!issue&&status.startsWith('SRD match')&&relevant.length&&
+    relevant.every(r=>bands.get(r).climbFix)?bands.get(relevant[0]):null
+  const reasons=new Set()
+  if(departureReview)reasons.add(status+' to '+relevant[0][0]+' · '+departureReview.text)
+  if(conflict)for(const row of relevant)reasons.add(bands.get(row).text)
+  if(issue)reasons.add(issue.text)
+  const summary=departureReview?'Review departure level':issue&&status.startsWith('SRD match')?'Level mismatch':transition?'Airway transition mismatch':
     status.startsWith('SRD match')?(conflict?'Level mismatch':mcReview?'MC review':status):status
-  return {status:summary,seriesIssues,issue,transition,legs,unknown,matches,options,equivalent,deviation:directCandidates.get(equivalent)||deviation,t,bands,changes,exitNote,exits}
+  return {status:summary,departureReview,reasons:[...reasons],seriesIssues,issue,transition,legs,unknown,matches,options,equivalent,deviation:directCandidates.get(equivalent)||deviation,t,bands,changes,exitNote,exits}
 }
 
 
