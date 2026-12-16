@@ -119,6 +119,48 @@ let overlay=-1,overlayFlight='',previousOptions=[]
 const mapData=typeof ukMap==='undefined'?null:ukMap
 const currentBorder=mapData?.date===db.date
 const boundaryFixes=new Set(currentBorder?mapData.fixes:[])
+// Position each name around its own fix, reserving space for every marker first.
+function waypointLabels(fixes,tracks){
+  const occupied=[],leaders=[]
+  let links='',names=''
+  function intersects([a,b],[c,d],box){
+    let low=0,high=1
+    for(const [start,delta,min,max] of [[a,c-a,box.left,box.right],[b,d-b,box.top,box.bottom]]){
+      if(!delta){if(start<min||start>max)return false;continue}
+      const p=(min-start)/delta,q=(max-start)/delta
+      low=Math.max(low,Math.min(p,q))
+      high=Math.min(high,Math.max(p,q))
+    }
+    return low<=high
+  }
+  for(const {k,x,y,edge} of fixes){
+    const half=k.length*4.5+3
+    let best
+    for(const gap of [15,29,45,63,85]){
+      for(const [dx,dy] of [[0,-1],[0,1],[-1,0],[1,0],[-1,-1],[1,-1],[-1,1],[1,1]]){
+        const cx=x+dx*(half+gap),cy=y+dy*(10+gap)
+        const box={left:cx-half,right:cx+half,top:cy-10,bottom:cy+10}
+        if(box.left<2||box.right>498||box.top<2||box.bottom>298)continue
+        if(occupied.some(b=>b.left<box.right&&b.right>box.left&&b.top<box.bottom&&b.bottom>box.top))continue
+        if(fixes.some(p=>Math.abs(p.x-cx)<half+8&&Math.abs(p.y-cy)<18))continue
+        const a=[x,y],b=[x+dx*gap,y+dy*gap]
+        if(occupied.some(r=>intersects(a,b,r))||leaders.some(([u,v])=>intersects(u,v,box)))continue
+        const score=Math.hypot(cx-x,cy-y)+
+          75*tracks.filter(([u,v])=>intersects(u,v,box)).length+
+          50*fixes.filter(p=>p.k!==k&&intersects(a,b,{left:p.x-6,right:p.x+6,top:p.y-6,bottom:p.y+6})).length
+        if(!best||score<best.score)best={score,box,cx,cy,a,b}
+      }
+      if(best&&best.score<gap+24)break
+    }
+    if(!best)continue
+    const {box,cx,cy,a,b}=best
+    occupied.push(box)
+    leaders.push([a,b])
+    links+='<line x1="'+x+'" y1="'+y+'" x2="'+b[0]+'" y2="'+b[1]+'" stroke="'+(edge?'#ffce64':'#a9c7e0')+'" stroke-width="1.2"/>'
+    names+='<text text-anchor="middle" '+(edge?'style="fill:#ffce64" ':'')+'x="'+cx+'" y="'+(cy+5)+'">'+esc(k)+'</text>'
+  }
+  return links+names
+}
 function plot({legs,t},proposal){
   const extra=proposal?.legs??[]
   const keys=t.concat(proposal?.t??[]).filter(x=>own(points,x))
@@ -148,23 +190,21 @@ function plot({legs,t},proposal){
   for(const l of extra){
     svg+='<polyline fill="none" stroke="#d49aff" stroke-width="6" stroke-linejoin="round" stroke-dasharray="'+(l.state==='ok'?'12 5':'3 5')+'" points="'+line(l.line)+'"/>'
   }
-  for(const l of legs)svg+='<polyline fill="none" stroke-width="3" stroke="'+({ok:'#60e4c4',bad:'#ff8686',skip:'#f4c175',fra:'#85bdff'})[l.state]+'" '+(l.state==='ok'?'':'stroke-dasharray="7 5"')+' points="'+line(l.line)+'"/>'
-  const labels=[]
+  for(const l of legs)svg+='<polyline fill="none" stroke-width="3" stroke="'+(l.published==='FRA'?'#85bdff':l.sectionReview?'#f4c175':l.published==='DCT'?'#60e4c4':({ok:'#60e4c4',bad:'#ff8686',skip:'#f4c175',fra:'#85bdff'})[l.state])+'" '+(l.state==='ok'?'':'stroke-dasharray="7 5"')+' points="'+line(l.line)+'"/>'
   const marked=new Set([...keys,...legs.concat(extra).flatMap(l=>l.line)].filter(k=>boundaryFixes.has(k)))
-  for(const k of new Set([...marked,...keys])){
-    const [x,y]=pos(k),tx=x>430?x-46:x+8
-    const edge=marked.has(k)
+  const fixes=[...new Set([...marked,...keys])].map(k=>{
+    const [x,y]=pos(k)
+    return {k,x,y,edge:marked.has(k)}
+  })
+  const tracks=legs.concat(extra).flatMap(l=>l.line.slice(1).map((k,i)=>[pos(l.line[i]),pos(k)]))
+  svg+=waypointLabels(fixes,tracks)
+  for(const {k,x,y,edge} of fixes){
     svg+=edge?'<path class="boundary-fix" transform="translate('+x+' '+y+')" d="M0 -7 L7 0 0 7 -7 0Z" fill="#ffce64" stroke="#091625" stroke-width="2"><title>'+esc(k)+' · UK FIR boundary</title></path>':
       '<circle fill="white" cx="'+x+'" cy="'+y+'" r="4"/>'
-    const ty=[4,-12,20,-28,36].map(d=>d+y).find(v=>v>12&&v<297&&!labels.some(([a,b])=>Math.abs(tx-a)<48&&Math.abs(v-b)<15))
-    if(ty){labels.push([tx,ty]);svg+='<text '+(edge?'style="fill:#ffce64" ':'')+'x="'+tx+'" y="'+ty+'">'+esc(k)+'</text>'}
   }
   const legend=proposal?'<div class="proposal">'+(extra.length?'Proposed route · dashed airway, dotted unchecked link':'Too few known fixes to draw this alternative')+'</div>':''
   const borderLegend=currentBorder?'<div class="boundary-key">◆ UK FIR boundary'+(marked.size?' · '+[...marked].map(esc).join(', '):'')+'</div>':'<div class="skip">FIR map unavailable for this cycle</div>'
   return svg+'</g></svg>'+borderLegend+legend+'<div class="muted">North up · <span>Connected</span> / <span class="fra">FRA</span> / <span class="bad">Gap</span> / <span class="skip">Unchecked link</span></div>'
-}
-function standardRoute(s,end){
-  return tokens(s).at(-1)===end?s:s.trimEnd()+' '+end
 }
 function fullRoute(s,end,filed,crossing){
   if(!filed||own(airports,end))return ''
@@ -183,63 +223,32 @@ function fullRoute(s,end,filed,crossing){
   if(!suffix&&at===parts.length-1)return ''
   return [prefix+suffix,...parts.slice(at+1)].join(' ')
 }
-function routeComparison(standard,end,filed,crossing){
-  const result={standard:esc(standard),filed:esc(filed||''),differences:Infinity}
-  if(!filed?.trim())return result
-  const raw=tokens(filed),plan=profile(filed).t
-  const offset=raw[0]===plan[0]?0:1
-  const expected=tokens(standard)
-  if(own(airports,end)){
-    // Destination and trailing direct link are normally omitted from the flight plan.
-    if(plan.at(-1)!==end){
-      expected.pop()
-      if(expected.at(-1)==='DCT'&&plan.at(-1)!=='DCT')expected.pop()
-    }
-  }else{
-    const exit=plan.indexOf(end)
-    if(exit>=0&&exit===plan.lastIndexOf(end))plan.length=exit+1
-    else if(exit<0&&crossing?.inferred&&!crossing.ambiguous){
-      const joins=plan.flatMap((w,i)=>w===crossing.w&&plan[i+1]===crossing.b?[i]:[])
-      if(joins.length!==1)return result
-      plan.length=joins[0]+1
-      expected.pop()
-    }else return result
-  }
-  // Align shared tokens in order, so a single extra fix doesn't shift the whole comparison.
-  const n=expected.length,m=plan.length
-  const lengths=Array.from({length:n+1},()=>new Uint16Array(m+1))
-  const same=(i,j)=>expected[i]===plan[j]||(expected[i]==='<FRA>'&&plan[j]==='DCT')
-  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)
-    lengths[i][j]=same(i,j)?1+lengths[i+1][j+1]:Math.max(lengths[i+1][j],lengths[i][j+1])
-  const added=new Set(),removed=new Set()
-  let i=0,j=0
-  while(i<n||j<m){
-    if(i<n&&j<m&&same(i,j)){i++;j++}
-    else if(j===m||(i<n&&lengths[i+1][j]>=lengths[i][j+1]))added.add(i++)
-    else removed.add(offset+j++)
-  }
+function routeComparison(standard,end,filed,crossing,comparison){
+  const {added,removed,differences}=comparison??comparisonTokens(standard,end,filed,crossing)
   function highlight(text,indices){
     let k=0
-    return text.split(/(\s+)/).map(word=>{
+    return (text||'').split(/(\s+)/).map(word=>{
       if(!word.trim()||!indices.has(k++))return esc(word)
       const base=word.split('/')[0]
       return '<mark>'+esc(base)+'</mark>'+esc(word.slice(base.length))
     }).join('')
   }
-  return {standard:highlight(standard,added),filed:highlight(filed,removed),differences:added.size+removed.size}
+  return {standard:highlight(standard,added),filed:highlight(filed,removed),differences}
 }
 function standardLine(s,end,index,filed,crossing,comparisonResult){
-  const diff=comparisonResult??routeComparison(standardRoute(s,end),end,filed,crossing)
+  const diff=routeComparison(standardRoute(s,end),end,filed,crossing,comparisonResult)
   const full=fullRoute(s,end,filed,crossing)
   const count=Number.isFinite(diff.differences)?diff.differences:'—'
   const compare=filed?.trim()?'<button class="compare" title="Hold to compare · blue = SRD only · amber = filed only" aria-pressed="false">Compare ('+count+')</button>':''
   const original=compare?'<span class="route-label filed">Filed:</span><code class="filed">'+diff.filed+'</code>':''
-  const combined=full?'<span class="route-label">Full:</span><code class="full-route">'+esc(full)+'</code><button class="copy" aria-live="polite">Copy Full</button>':''
+  const combined=full?'<span class="route-label">Full:</span><code class="full-route">'+esc(full)+'</code>':''
   const hint=(full&&s.includes('<FRA>')?'<div class="muted">Full copy uses DCT for &lt;FRA&gt; · verify direct routing</div>':'')+
     (full&&crossing?.inferred?'<div class="skip">Inferred join · verify '+esc([end,crossing.w,crossing.b].join(' '))+'</div>':'')
   const active=index===overlay
   const toggle=index===undefined?'':'<button class="proposal" data-index="'+index+'" aria-pressed="'+active+'">'+(active?'Hide route':'Show route')+'</button>'
-  return '<div class="standard"><span class="route-label">SRD:</span><code>'+diff.standard+'</code><button class="copy" aria-live="polite">Copy SRD</button><div class="route-actions">'+compare+toggle+'</div>'+original+combined+'</div>'+hint
+  return '<div class="standard"><span class="route-label">SRD:</span><code>'+diff.standard+'</code>'+original+combined+'<div class="route-actions">'+
+    '<button class="copy" aria-live="polite">Copy SRD</button>'+(full?'<button class="copy" data-full="true" aria-live="polite">Copy Full</button>':'')+
+    compare+toggle+(index===undefined?'':'<button class="try-route" data-index="'+index+'">Test</button>')+'</div></div>'+hint
 }
 let comparison=null,refreshPending=false
 function beginComparison(button,input){
@@ -275,6 +284,7 @@ panelEvents.onfocusout=e=>{
 globalThis.addEventListener?.('blur',()=>endComparison(comparison?.input))
 panelEvents.oncontextmenu=e=>{if(e.target.matches('button.compare'))e.preventDefault()}
 $('detail').onclick=async ({target})=>{
+  if(target.matches('button.try-route')){openTrial(target.dataset.index);return}
   if(target.matches('button.review-action')&&currentReview){
     const marks=reviews()
     if(!marks.delete(currentReview))marks.add(currentReview)
@@ -289,7 +299,8 @@ $('detail').onclick=async ({target})=>{
     return
   }
   if(!target.matches('button.copy'))return
-  const code=target.previousElementSibling, label=target.textContent
+  const selector=target.dataset.full?'code.full-route':'code'
+  const code=target.closest('.standard').querySelector(selector), label=target.textContent
   target.disabled=true
   try{
     await navigator.clipboard.writeText(code.textContent)
@@ -334,6 +345,16 @@ panelEvents.addEventListener?.('toggle',event=>{
   try{localStorage.setItem('ground.profile',profileOpen?'on':'off')}catch{}
 },true)
 
+const phaseInput=$('phase-miles')
+if(phaseInput){
+  phaseInput.value=phaseMiles
+  phaseInput.onchange=()=>{
+    if(!phaseInput.value||!phaseInput.checkValidity()){phaseInput.value=phaseMiles;return}
+    phaseMiles=Number(phaseInput.value)
+    try{localStorage.setItem('ground.phaseMiles',String(phaseMiles))}catch{}
+    render()
+  }
+}
 function verticalProfile(c,f){
   if(!c.legs.length)return ''
   const segments=[]
@@ -341,8 +362,10 @@ function verticalProfile(c,f){
     const rules=leg.state==='ok'?airwayRules(leg.w,leg.line):[]
     leg.line.slice(1).forEach((end,i)=>{
       const rule=rules[i]
-      const conflict=rule&&assess([rule],leg.level)
-      segments.push({start:leg.line[i],end,airway:rule?leg.w:
+      const conflict=leg.vertical?.phase?leg.vertical:rule&&assess([rule],leg.level)
+      segments.push({start:leg.line[i],end,published:leg.published,routeChange:leg.routeChange,bypass:leg.bypass,sectionReview:leg.sectionReview,
+        first:i===0?c.fraPoints?.get(leg.fromIndex):null,
+        last:i===leg.line.length-2?c.fraPoints?.get(leg.toIndex):null,airway:rule?leg.w:
         leg.state==='fra'?'FRA':leg.state==='bad'?'Gap':leg.w==='DCT'?'DCT':'Unchecked',
         level:leg.level,bands:rule?.bands||[],conflict})
     })
@@ -364,7 +387,8 @@ function verticalProfile(c,f){
     '<text x="'+a+'" y="'+b+'" text-anchor="'+anchor+'" style="fill:'+color+'">'+esc(label)+'</text>'
   const line=(a,b,d,e,color,weight=1,dash='')=>
     '<line x1="'+a+'" y1="'+b+'" x2="'+d+'" y2="'+e+'" stroke="'+color+'" stroke-width="'+weight+'" stroke-dasharray="'+dash+'"/>'
-  let svg='<svg viewBox="0 0 '+width+' 254" style="min-width:'+width+'px" role="img" aria-label="Filed level and directional airway bands by waypoint">'+text(21,19,'FL')
+  const showFra=segments.some(s=>s.first||s.last)
+  let svg='<svg viewBox="0 0 '+width+' '+(showFra?285:254)+'" style="min-width:'+width+'px" role="img" aria-label="Filed level and directional airway bands by waypoint">'+text(21,19,'FL')
   for(let fl=0;fl<=ceiling;fl+=ceiling>550?100:50){
     svg+=text(left-8,y(fl)+4,fl,'#93aabe','end')+line(left,y(fl),x(segments.length),y(fl),'#25394d')
   }
@@ -385,7 +409,10 @@ function verticalProfile(c,f){
   const colors={odd:'#82caff',even:'#baabff'}
   segments.forEach((s,i)=>{
     const mid=x(i)+step/2
-    svg+=text(mid,19,s.airway,'#e4f1ff')
+    const heading=s.published?'SRD '+s.published:s.airway
+    svg+=text(mid,19,heading,s.sectionReview?'#ffc570':s.published?'#60e4c4':s.bypass?'#ffc570':'#e4f1ff')
+    if(s.routeChange)svg+=text(mid,34,'SRD '+s.routeChange,'#ffc570')
+    if(s.bypass)svg+=text(mid,s.level!=null&&y(s.level)<58?85:34,'Bypass '+s.bypass[0]+(s.bypass.length>1?' +'+(s.bypass.length-1):''),'#ffc570')
     svg+=line(x(i),26,x(i),227,'#466177',1,'3 4')
     for(const {lo,hi,series} of s.bands){
       const active=s.level!=null&&s.level>=lo&&s.level<=hi
@@ -400,7 +427,7 @@ function verticalProfile(c,f){
         if(s.level==null||Math.abs(y(s.level)-pos)>12)svg+=text(mid,pos,label,dim?'#899bb1':color)
       }
     }
-    if(!s.bands.length)svg+=text(mid,65,'No band')
+    if(!s.bands.length&&!s.published&&!s.bypass&&!(s.first&&s.last))svg+=text(mid,65,'No band')
     svg+=text(x(i),243,s.start,boundaryFixes.has(s.start)?'#ffce64':'#e4f1ff')
   })
   svg+=line(x(segments.length),26,x(segments.length),227,'#466177',1,'3 4')
@@ -409,38 +436,128 @@ function verticalProfile(c,f){
   segments.forEach((s,i)=>{
     if(s.level==null)return
     const bad=(i<endIndex&&((cap&&s.level>cap)||(floor&&i>=floorStart&&s.level<floor)))||s.conflict?.direction||s.conflict?.series
-    const color=bad?'#ff8589':i<floorStart?'#ffc570':s.conflict?.state==='ok'?'#60e4c4':'#ffc570'
+    const color=bad?'#ff8589':i<floorStart||s.sectionReview?'#ffc570':s.published||s.conflict?.state==='ok'?'#60e4c4':'#ffc570'
     const prev=segments[i-1]?.level
     if(prev!=null&&prev!==s.level)svg+=line(x(i),y(prev),x(i),y(s.level),color,2)
-    svg+=line(x(i),y(s.level),x(i+1),y(s.level),color,3)
+    const phase=s.conflict?.phase
+    if(phase)svg+='<g><title>'+esc(s.conflict.text)+'</title>'
+    svg+=line(x(i),y(s.level),x(i+1),y(s.level),color,3,phase?'8 3':'')
+    if(phase)svg+=text(x(i)+step/2,33,phase==='departure climb'?'Climb?':'Descent?','#ffc570')+'</g>'
     svg+='<circle cx="'+x(i)+'" cy="'+y(s.level)+'" r="3.5" fill="'+color+'"/>'
     if(s.level!==prev)svg+=text(x(i)+step/2,y(s.level)-8,showLevel(s.level),color)
   })
+  if(showFra){
+    svg+=text(left-8,260,'FRA','#93aabe','end')
+    function pointLabel(p,i){
+      if(!p)return
+      const color={bad:'#ff8589',skip:'#ffc570',ok:'#60e4c4',info:'#a9ceff'}[p.state]
+      svg+='<g><title>'+esc(p.fix+' · '+(p.note||p.roles))+'</title>'+
+        text(x(i),260,p.role,color)+
+        (p.limit?text(x(i),276,p.limit,color):'')+'</g>'
+      if(p.level&&p.state!=='ok')svg+='<circle cx="'+x(i)+'" cy="'+y(p.level)+'" r="6" fill="#091625" stroke="'+color+'" stroke-width="2.5"/>'
+    }
+    pointLabel(segments[0].first,0)
+    segments.forEach((s,i)=>pointLabel(s.last,i+1))
+  }
   return '<details id="flight-profile"'+(profileOpen?' open':'')+'><summary>Vertical profile</summary>'+
     '<div class="profile-scroll">'+svg+'</svg></div>'+
     '<div class="muted">Filed levels · <span>Checked</span> / <span class="bad">Conflict</span> / <span class="skip">Review</span>'+
     (limits.length?' · <span class="skip">Hatching outside '+limits.map(l=>esc(endpoint)+' SRD '+l.name+' '+showLevel(l.bound)+(l.start?' from '+esc(climbFix)+' · Review departure level before '+esc(climbFix):'')).join(' / ')+'</span>':'')+
+    (segments.some(s=>s.published)?'<br>SRD FRA / DCT · Published routing only · No airway level band inferred':'')+
+    (segments.some(s=>s.conflict?.phase)?'<br>Dashed amber · Possible climb or descent · Review cruise parity':'')+
+    (showFra?'<br>FRA roles · D departure · I intermediate · A arrival · E entry · X exit · Rings mark levels to check':'')+
     '<br>Bright outline = band containing filed level · Equal spacing by fix · Cruise bands only · No climb or descent model</div></details>'
 }
+// Test drafts are deliberately separate from live plans and acceptance records.
+let displayedFlight,trial
+const trialKey=(p,f)=>JSON.stringify([p.callsign,p.cid,p.logon_time,f.departure,f.arrival,f.route,f.altitude,f.flight_rules])
+function openTrial(index){
+  if(!displayedFlight)return
+  const {p,f,c}=displayedFlight
+  trial={base:{...f},key:trialKey(p,f)}
+  const row=previousOptions[index]
+  let route=f.route||'',hint=''
+  if(row){
+    const [end,s]=row
+    const join=c.exits.get(end)
+    const full=end===f.arrival?'':fullRoute(s,end,route,join)
+    route=full||(end===f.arrival?s:standardRoute(s,end)).replaceAll('<FRA>','DCT')
+    hint='SRD proposal · Check procedure names, direct legs and any speed or level changes omitted from the replacement.'
+    if(end!==f.arrival&&!full)hint+=' Only the route to '+end+' is included. Add the onward route.'
+    if(join?.inferred&&full)hint+=' Verify inferred join at '+end+'.'
+  }
+  $('trial-copy').textContent='Copy proposed route'
+  $('trial-title').textContent='Test changes · '+p.callsign+' · '+f.departure+' → '+f.arrival
+  $('trial-original').textContent='Filed · '+cruise(f.altitude,f.flight_rules)+' · '+c.status
+  $('trial-source').textContent=f.route||'No filed route'
+  $('trial-warning').textContent=''
+  $('trial-hint').textContent=hint
+  $('trial-route').value=route
+  $('trial-level').value=flightLevel(f.altitude,f.flight_rules)??''
+  $('trial').showModal()
+  $('trial').scrollTop=0
+  $('trial-level').select()
+  testDraft()
+}
+function testDraft(){
+  if(!trial)return
+  const raw=$('trial-level').value.trim().toUpperCase()
+  const route=$('trial-route').value.trim().toUpperCase().replace(/\s+/g,' ')
+  const level=/^(?:FL|F)?\d{2,3}$/.test(raw)?Number(raw.replace(/^FL?/,'')):/^\d{4,5}$/.test(raw)?Number(raw)/100:NaN
+  const result=$('trial-result')
+  $('trial-copy').disabled=true
+  if(!Number.isInteger(level)||level<10||level>660||!route||route.split(' ').length>250){
+    result.textContent='Enter a flight level from 010 to 660 (e.g. 350 or 35000 ft as digits) and a route of up to 250 words.'
+    return
+  }
+  const f={...trial.base,altitude:String(level*100),route}
+  const c=check(f)
+  trial.route=route
+  $('trial-copy').disabled=false
+  const html=assessment(c,f,null)
+  result.innerHTML='<h3>Proposed · '+showLevel(level)+'</h3>'+html.replaceAll('id="box"','id="trial-box"').replaceAll('url(#box)','url(#trial-box)').replaceAll('outside-srd','trial-outside-srd').replaceAll('id="flight-profile"','id="trial-profile"').replaceAll('id="fra-notes"','id="trial-fra"').replaceAll('id="rad"','id="trial-rad"').replaceAll('Filed FL','Proposed FL').replaceAll('filed FL','proposed FL').replaceAll('Filed levels','Proposed levels')
+}
+$('trial-inputs').oninput=()=>{
+  $('trial-result').textContent='Draft changed · Check again to update the result.'
+  $('trial-copy').disabled=true
+  $('trial-copy').textContent='Copy proposed route'
+}
+$('trial-inputs').onsubmit=e=>{e.preventDefault();testDraft()}
+$('trial-reset').onclick=()=>{
+  $('trial-level').value=flightLevel(trial.base.altitude,trial.base.flight_rules)??''
+  $('trial-route').value=trial.base.route||''
+  $('trial-hint').textContent=''
+  $('trial-copy').textContent='Copy proposed route'
+  testDraft()
+}
+$('trial-copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(trial.route);$('trial-copy').textContent='Copied'}
+  catch{$('trial-route').select();$('trial-copy').textContent='Press Ctrl+C'}
+}
+$('trial').onclose=()=>{trial=null;$('trial-result').textContent=''}
+
+function assessment(c,f,proposal){
+  return '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.transition?esc(c.transition):c.reasons.length?c.reasons.map(esc).join('<br>'):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
+    (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+verticalProfile(c,f)+'<h3>UK airway check</h3>'+
+    (c.fraPoints.size?'<details id="fra-notes"><summary>FRA waypoints · ENR 4.4</summary>'+[...c.fraPoints.values()].map(p=>
+      '<div class="'+p.state+'">'+esc(p.fix+' · '+p.roles+' · '+(p.note||'No FRA level remark')+(p.text?' · '+p.text.slice(p.fix.length+3):''))+'</div>').join('')+'</details>':'')+
+    (c.legs.some(l=>l.published)?'<div class="muted">Published SRD sections remain subject to RAD restrictions and current airspace availability.</div>':'')+
+    (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
+    (c.legs.map(l=>'<div class="'+(l.vertical?.state||(l.sectionReview?'skip':l.published?'ok':l.state))+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+(l.level==null?' · Level unknown':' · Filed '+showLevel(l.level))+(l.vertical?.range?' · '+esc(l.vertical.range):'')+' · '+esc((l.vertical?.text&&l.sectionText?l.sectionText+' · '+l.vertical.text:l.vertical?.text||l.sectionText)||({bad:'No connected path on this airway',skip:l.w==='DCT'?'Verify direct routing eligibility':'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
+    (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')
+}
 function detail(p,f,c,expanded=new Set()){
+  displayedFlight={p,f,c}
   const matched=new Set(c.matches)
   // Keep the first original row for validation, open notes and overlay identity.
   const groups=new Map()
-  for(const row of c.options){
+  for(const row of c.displayOptions){
     const [end,route,lo,hi,star,...rest]=row
     const key=JSON.stringify([end,route,lo,hi,...rest])
     if(!groups.has(key))groups.set(key,{row,stars:new Set()})
     if(star)groups.get(key).stars.add(star)
   }
   const entries=[...groups.values()]
-  // Stable sorting preserves level and departure preferences for equal distances.
-  if(!matched.size&&entries.length>1){
-    for(const entry of entries){
-      const [end,s]=entry.row
-      entry.diff=routeComparison(standardRoute(s,end),end,f.route,c.exits.get(end))
-    }
-    entries.sort((a,b)=>a.diff.differences-b.diff.differences)
-  }
   const options=entries.map(entry=>entry.row)
   const flight=JSON.stringify([p.callsign,p.cid,f.departure,f.arrival,f.route])
   if(overlayFlight!==flight){overlay=-1;expanded=new Set()}
@@ -448,17 +565,14 @@ function detail(p,f,c,expanded=new Set()){
   previousOptions=options
   overlayFlight=flight
   const row=options[overlay]
-  const proposal=row?check({route:own(airports,row[0])?row[1]:standardRoute(row[1],row[0])}):null
+  const proposal=row?check({route:row[0]===f.arrival||own(airports,row[0])?row[1]:standardRoute(row[1],row[0])}):null
   return '<h2>'+esc(p.callsign)+' · '+esc(f.departure||'—')+' → '+esc(f.arrival||'—')+'</h2>'+
     esc(p.name)+' · CID '+esc(p.cid)+' · '+esc(f.aircraft_short||f.aircraft||'Unknown type')+' · '+p.groundspeed+' kt'+pilotInfo(p,true)+
     '<div class="review-row"><h3>Filed route · '+esc(f.flight_rules||'—')+' · '+esc(cruise(f.altitude,f.flight_rules))+'</h3>'+
     (reviews().has(reviewKey(p,f))?'<strong class="accepted">✓ Accepted</strong>':'')+
-    reviewButton(p,f)+'</div><code>'+esc(f.route||'No filed route')+'</code>'+
-    '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.transition?esc(c.transition):c.reasons.length?c.reasons.map(esc).join('<br>'):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
-    (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+verticalProfile(c,f)+'<h3>UK airway check</h3>'+
-    (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
-    (c.legs.map(l=>'<div class="'+(l.vertical?.state||l.state)+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+(l.level==null?' · Level unknown':' · Filed '+showLevel(l.level))+(l.vertical?.range?' · '+esc(l.vertical.range):'')+' · '+esc(l.vertical?.text||({bad:'No connected path on this airway',skip:l.w==='DCT'?'Verify direct routing eligibility':'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
-    (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')+
+    '</div><code>'+esc(f.route||'No filed route')+'</code>'+
+    '<div class="route-actions">'+reviewButton(p,f)+'<button class="try-route">Test changes</button></div>'+
+    assessment(c,f,proposal)+
     '<div class="srd-heading"><h3>Standard routes · '+options.length+'</h3>'+
     (options.length?'<input id="srd-search" type="search" placeholder="Filter routes…" aria-label="Filter standard routes" autocomplete="off">':'')+
     '</div><p id="srd-empty" class="muted" hidden>No standard routes match this search.</p>'+
@@ -466,10 +580,10 @@ function detail(p,f,c,expanded=new Set()){
       const [end,s,lo,hi]=row
       const stars=entries[index].stars
       const starText=esc([...stars].join(', ')||'—')
-      const range=c.bands.get(row),series=c.seriesIssues.get(row)
-      const band=series&&range.state==='bad'?{state:'bad',text:range.text+' · '+series.text}:series||range
-      const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':range.climbFix&&!series?'Filed match (departure review)':'Filed match (routing only)') :row===c.equivalent?'<span class="skip">Equivalent track (DCT)</span>':'Alternative'
-      return '<div class="srd-entry" data-stars="'+starText+'">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end),entries[index].diff)+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+(stars.size>1?' · STARs ':' · STAR ')+starText+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
+      const range=c.bands.get(row),series=c.seriesIssues.get(row)||c.alternativeIssues.get(row)
+      const band=series&&range.state==='bad'&&range.text!==series.text?{state:'bad',text:range.text+' · '+series.text}:series||range
+      const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':range.phase&&!series?'Filed match (review)':range.climbFix&&!series?'Filed match (departure review)':'Filed match (routing only)') :row===c.equivalent?'<span class="skip">Equivalent track (DCT)</span>':'Alternative'
+      return '<div class="srd-entry" data-stars="'+starText+'">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end),c.comparisons.get(row))+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+(stars.size>1?' · STARs ':' · STAR ')+starText+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
     }).join('')||'No matching entry or airport pair')
 }
 function cruise(value,rules){
@@ -499,6 +613,8 @@ function render(){
   $('count').textContent=rows.length
   const editing=document.activeElement
   const oldSearch=$('srd-search')
+  const fraOpen=$('fra-notes')?.open
+  const profileScroll=$('detail').querySelector?.('.profile-scroll')?.scrollLeft
   const oldFlight=overlayFlight
   const detailScroll=$('detail').scrollTop
   const scroll=$('list').scrollTop
@@ -512,6 +628,11 @@ function render(){
     if(selected===p.callsign){
       b.className='active'
       $('detail').innerHTML=detail(p,f,c,expanded)
+      if(oldFlight===overlayFlight){
+        if(fraOpen&&$('fra-notes'))$('fra-notes').open=true
+        const profile=$('detail').querySelector?.('.profile-scroll')
+        if(profile&&profileScroll)profile.scrollLeft=profileScroll
+      }
       const input=$('srd-search')
       if(input&&oldSearch&&oldFlight===overlayFlight){
         input.value=oldSearch.value
@@ -532,6 +653,10 @@ function render(){
       box.setSelectionRange(editing.selectionStart,editing.selectionEnd,editing.selectionDirection)
       box.scrollTop=editing.scrollTop
     }
+  }
+  if(trial){
+    const current=rows.find(p=>p.callsign===selected)
+    $('trial-warning').textContent=current&&trialKey(current,current.flight_plan||{})===trial.key?'':'Live flight changed or left the list. This preview uses the original snapshot. Close and reopen to refresh.'
   }
   $('list').scrollTop=scroll
 }

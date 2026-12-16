@@ -20,6 +20,20 @@
 <footer>VATSIM simulation only · Estimated ground traffic within 3 NM, ±220 ft of field elevation and ≤65 kt.
 <br>NATS AIP &amp; SRD · <span id="cycle"></span> · SRD level bands checked. Review direct legs, procedures, notes and current availability manually.</footer>
 </main>
+<dialog id="trial" aria-labelledby="trial-title">
+  <form method="dialog"><h2 id="trial-title">Test changes</h2><button>Close</button></form>
+  <div class="muted">Local preview only · Nothing is sent to VATSIM. The live filing stays unchanged.</div>
+  <p id="trial-warning" class="skip" role="status"></p>
+  <b id="trial-original"></b><code id="trial-source"></code>
+  <p id="trial-hint" class="skip"></p>
+  <form id="trial-inputs">
+    <label>Initial FL<input id="trial-level" maxlength="6" autocomplete="off" required></label>
+    <label>Proposed route<textarea id="trial-route" rows="3" maxlength="1800" spellcheck="false" required></textarea></label>
+    <div class="muted">Level changes in the route still apply from their fixes.</div>
+    <div class="trial-actions"><button type="submit">Check changes</button><button id="trial-reset" type="button">Reset to filed</button><button id="trial-copy" type="button">Copy proposed route</button></div>
+  </form>
+  <div id="trial-result" aria-live="polite"></div>
+</dialog>
 <dialog id="help" aria-labelledby="help-title">
   <form method="dialog"><h2 id="help-title">About Ground <span id="release"></span></h2><button>Close</button></form>
   <p>Ground helps VATSIM Delivery and Ground controllers check filed UK routes. For simulation only. Never use it for real-world flight planning or navigation.</p>
@@ -47,10 +61,18 @@
   </dl>
   <h3>Vertical profile</h3>
   <p>Expand the panel below the map to compare filed levels with the odd and even cruising bands. Fixes are equally spaced. The dashed line marks a common maximum for matching destination routes when one is available in view. Scroll sideways for longer routes.</p>
+  <h3>Partial SRD matches</h3>
+  <p>SRD FRA and SRD DCT identify routing that agrees with a published free route section or direct leg, even if another section deviates. An amber bypass names skipped airway fixes. These comparisons do not confirm current availability. Check applicable RAD restrictions and notes.</p>
+  <h3>Free route airspace (FRA)</h3>
+  <p>The profile shows only relevant ENR 4.4 roles at filed levels in free route airspace. Below the local FRA floor the row is hidden. D and A connect departures and arrivals, I is intermediate, E is entry and X is exit. An odd or even rule applies at the indicated fix and role. A red ring flags a parity conflict. An amber ring asks you to check the crossing level or role, including when a change is filed at the fix.</p>
+  <p>Expand FRA waypoints under UK airway check to see the published FRA remarks. The checker infers roles from the route and does not verify airspace activation, every direct leg or the actual climb profile.</p>
+  <h3>Departure climbs and arrival descents</h3>
+  <label>Maximum terminal airway length (NM) <input id="phase-miles" type="number" min="0" max="100" step="1" style="display:inline-block;width:80px"></label>
+  <p>Default 20 NM. Set to 0 to disable. This simulation estimate flags a possible climb or descent when only the odd/even rule conflicts on a short first or last airway and the adjacent airway permits the same level. It requires an SRD match and, for descents, a matching destination. A dashed amber line marks the filed level for review. This is not a published exemption.</p>
   <h3>Airway levels</h3>
   <p>Each named airway shows the published cruising level range and odd or even series for the direction flown. Changes along a leg are labelled by fix. The checker uses explicit flight level series even when the airway base is in feet. Check separate minimum altitudes and local transition conditions manually.</p>
   <h3>Compare and copy</h3>
-  <p>When no SRD matches the filed routing, routes with the fewest highlighted words appear first. Compare counts highlighted words on both lines. A dash means the comparison is unavailable. Hold Compare to underline differences in route text. Blue highlights SRD-only words and amber highlights filed-only words. Speed and level changes are ignored. Highlighting shows wording differences, not necessarily route errors. Release to hide it. You can also hold Space or Enter with the button focused.</p>
+  <p>Filed routing matches come first. Alternatives are grouped by level assessment and ordered by fewest differences within each group. Use Test changes for an editable local preview or Test beside an alternative to try its routing. Compare counts highlighted words on both lines. A dash means the comparison is unavailable. Hold Compare to underline differences in route text. Blue highlights SRD-only words and amber highlights filed-only words. Speed and level changes and intermediate fixes that stay on the same airway in order are ignored for routing comparison. Level checks still use the filed changes. Highlighting shows wording differences, not necessarily route errors. Release to hide it. You can also hold Space or Enter with the button focused.</p>
   <p>Show route draws a purple alternative. Copy SRD copies the published routing with its endpoint. Copy Full joins the alternative to the onward filing. Check the smaller preview before pasting, especially inferred joins and free route airspace (&lt;FRA&gt;) replaced with DCT.</p>
   <h3>Map boundaries</h3>
   <p>Gold diamonds mark route fixes within 0.25 NM of the combined London and Scottish FIR outer boundary. The dashed gold line excludes their shared internal boundary. A boundary fix can be an entry or an exit. SRD endpoints may be elsewhere. Coastlines from <a href="https://www.naturalearthdata.com/" target="_blank" rel="noopener">Natural Earth</a>.</p>

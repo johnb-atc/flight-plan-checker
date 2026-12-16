@@ -99,8 +99,10 @@ function assess(rules,level){
   }
   return pending||{state:'ok',text:'Direction and level checked'}
 }
-function minimumCruise(row,filed,stop,full){
-  const [end,s,,cap]=row, route=tokens(s)
+function minimumCruise(row,filed,stop,full,matched=false){
+  const [end,s,,cap]=row
+  // Retain the actual change points on matched airways.
+  const route=matched?filed.t.slice(0,stop):tokens(s)
   if(!full&&route.at(-1)!==end)route.push(end)
   const changes=filed.changes.filter(c=>c.i<stop)
   let level=filed.levels[0],common=cruiseLevels.filter(fl=>fl<=cap)
@@ -116,6 +118,7 @@ function minimumCruise(row,filed,stop,full){
     const line=path(route[i-1],w,route[i+1])
     if(!line){pending ||= 'Unresolved path on '+w;continue}
     const rules=airwayRules(w,line)
+    if(matched&&filed.reviews?.has(i))continue
     const result=assess(rules,level)
     if(result.state==='bad')return result
     if(result.state==='skip')pending=result.text

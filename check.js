@@ -21,12 +21,29 @@ function path(a,w,b){
   }
 }
 const tokens=s=>(s||'').toUpperCase().trim().split(/\s+/).map(x=>x.split('/')[0]).filter(Boolean)
+// An explicit intermediate fix can split an airway for a level or speed change.
+// Never skip a direct leg, an airway switch, an off-route fix or a reversal.
+function airwayEndIndex(t,j,exit){
+  const w=t[j-1]
+  if(t[j]===exit||!own(ways,w)||t[j+1]!==w)return j
+  const line=path(t[j-2],w,exit)
+  if(!line)return j
+  let last=0,k=j
+  while(t[k]!==exit){
+    const next=line.indexOf(t[k])
+    if(next<=last||t[k+1]!==w)return j
+    last=next
+    k+=2
+  }
+  return k
+}
 // Return filed leg end indices within FRA, or null on a mismatch.
 function matchRoute(expected,t,full){
   const fra=[]
   let j=0
   for(let i=0;i<expected.length;i++){
     if(expected[i]!=='<FRA>'){
+      if(i>=2&&expected[i]!==t[j]&&expected[i-1]===t[j-1])j=airwayEndIndex(t,j,expected[i])
       if(expected[i]!==t[j++])return null
       continue
     }
@@ -102,9 +119,9 @@ function bandCheck(row,profile,length,full,matched=false){
     const advisory=departureClimb(t,starts,lo,hi)
     if(advisory)return advisory
   }
-  if(errors.length)return {state:'bad',text:row[0]+' SRD '+(errors.every(c=>c.level>hi)?'maximum '+showLevel(hi):errors.every(c=>c.level<lo)?'minimum '+showLevel(lo):showLevel(lo)+'–'+showLevel(hi))+' · '+errors.map(c=>showLevel(c.level)+' from '+c.fix).join(', ')}
+  if(errors.length)return {state:'bad',outside:true,text:row[0]+' SRD '+(errors.every(c=>c.level>hi)?'maximum '+showLevel(hi):errors.every(c=>c.level<lo)?'minimum '+showLevel(lo):showLevel(lo)+'–'+showLevel(hi))+' · '+errors.map(c=>showLevel(c.level)+' from '+c.fix).join(', ')}
   if(starts.some(c=>c.level==null))return {state:'skip',text:'Level unknown'}
-  if(lo==='MC')return minimumCruise(row,profile,stop,full)
+  if(lo==='MC')return minimumCruise(row,profile,stop,full,matched)
   return {state:'ok',text:'Within level band'}
 }
 // Compare the filed airway exit with the published one, including intermediate fixes.
@@ -117,6 +134,7 @@ function airwayDeviation(t,options){
       if(!own(ways,airway)||left===exit||!own(points,left))continue
       const route=path(t[i-1],airway,exit)
       if(!route?.includes(left))continue
+      if(airwayEndIndex(t,i+1,exit)>i+1)continue
       const via=route.slice(route.indexOf(left)+1,-1)
       const rejoin=t.indexOf(exit,i+2)
       const filed=t.slice(i+1,rejoin<0?i+4:rejoin+1).join(' ')
@@ -125,6 +143,120 @@ function airwayDeviation(t,options){
     }
   }
   return ''
+}
+function standardRoute(s,end){
+  return tokens(s).at(-1)===end?s:s.trimEnd()+' '+end
+}
+function comparisonTokens(standard,end,filed,crossing,arrival){
+  const result={added:new Set(),removed:new Set(),differences:Infinity}
+  if(!filed?.trim())return result
+  const raw=tokens(filed),plan=profile(filed).t
+  const offset=raw[0]===plan[0]?0:1
+  const expected=tokens(standard)
+  if(end===arrival||own(airports,end)){
+    // Destination and trailing direct link are normally omitted from the flight plan.
+    if(plan.at(-1)!==end){
+      expected.pop()
+      if(expected.at(-1)==='DCT'&&plan.at(-1)!=='DCT')expected.pop()
+    }
+  }else{
+    const exit=plan.indexOf(end)
+    if(exit>=0&&exit===plan.lastIndexOf(end))plan.length=exit+1
+    else if(exit<0&&crossing?.inferred&&!crossing.ambiguous){
+      const joins=plan.flatMap((w,i)=>w===crossing.w&&plan[i+1]===crossing.b?[i]:[])
+      if(joins.length!==1)return result
+      plan.length=joins[0]+1
+      expected.pop()
+    }else return result
+  }
+  // Compare the route as filed, excluding optional splits on the same airway.
+  const originalIndex=plan.map((_,i)=>offset+i)
+  for(let i=1;i+1<expected.length;i++){
+    if(!own(ways,expected[i]))continue
+    const start=plan.findIndex((w,j)=>w===expected[i]&&plan[j-1]===expected[i-1])
+    if(start<1)continue
+    const extra=airwayEndIndex(plan,start+1,expected[i+1])-start-1
+    if(extra){
+      plan.splice(start+1,extra)
+      originalIndex.splice(start+1,extra)
+    }
+  }
+  // Align shared tokens in order, so a single extra fix doesn't shift the whole comparison.
+  const n=expected.length,m=plan.length
+  const lengths=Array.from({length:n+1},()=>new Uint16Array(m+1))
+  const same=(i,j)=>expected[i]===plan[j]||(expected[i]==='<FRA>'&&plan[j]==='DCT')
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)
+    lengths[i][j]=same(i,j)?1+lengths[i+1][j+1]:Math.max(lengths[i+1][j],lengths[i][j+1])
+  const added=new Set(),removed=new Set()
+  let i=0,j=0
+  while(i<n||j<m){
+    if(i<n&&j<m&&same(i,j)){i++;j++}
+    else if(j===m||(i<n&&lengths[i+1][j]>=lengths[i][j+1]))added.add(i++)
+    else removed.add(originalIndex[j++])
+  }
+  return {added,removed,differences:added.size+removed.size}
+}
+// Recognise anchored sections of one SRD without promoting a partial match.
+function srdSections(t,legs,rows,arrival,fra){
+  let best
+  for(const row of rows){
+    const [end,s]=row,expected=tokens(s)
+    if(end!==arrival&&expected.at(-1)!==end)expected.push(end)
+    const stop=end===arrival?t.length:t.indexOf(end)+1
+    if(!stop)continue
+    const sections=new Map()
+    let cursor=0,bypass
+    for(let i=1;i+1<expected.length;i++){
+      const via=expected[i],a=expected[i-1],b=expected[i+1]
+      const start=t.indexOf(a,cursor)
+      if(start<0||start>=stop||t.lastIndexOf(a,stop-1)!==start)continue
+      if(via==='DCT'||via==='<FRA>'){
+        const span=matchRoute([a,via,b],t.slice(start,stop),false)
+        if(!span)continue
+        cursor=start+span.length-1
+        if(via==='DCT')sections.set(cursor,'DCT')
+        else for(const n of span.fra)sections.set(start+n,'FRA')
+      }else if(!bypass&&own(ways,via)&&t[start+1]===via){
+        const line=path(a,via,b)
+        if(!line)continue
+        const rejoin=t.indexOf(b,start+2)
+        const left=t[rejoin-2],at=line.indexOf(left)
+        if(rejoin<start+4||rejoin>=stop||t[rejoin-1]!=='DCT'||at<1||at>=line.length-1)continue
+        if(!matchRoute([a,via,left],t.slice(start,rejoin-1),true))continue
+        const skipped=line.slice(at+1,-1)
+        const tail=expected.slice(i+1)
+        if(end===arrival&&tail.at(-1)==='DCT'&&t.at(-1)!=='DCT')tail.pop()
+        const resumes=tail.length>1&&matchRoute(tail,t.slice(rejoin,stop),true)
+        if(!skipped.length&&!resumes)continue
+        const text=left+' DCT '+b+(skipped.length?' bypasses '+skipped.join(' → ')+' on '+via:' is filed direct. The SRD uses '+via+' between these fixes')+'.'
+        const target=end===arrival?tail.at(tail.at(-1)==='DCT'?-2:-1):end
+        bypass={rejoin,skipped,via,resumes,text,summary:text+(resumes?' Remaining routing matches the SRD to '+target+'.':'')}
+        cursor=rejoin
+      }
+    }
+    const score=sections.size+(bypass?2:0)
+    if(!best||score>best.score)best={sections,bypass,score,end,row}
+  }
+  if(!best)return
+  for(const leg of legs){
+    const kind=best.sections.get(leg.toIndex)
+    if(kind&&(leg.w==='DCT'||leg.w==='Direct'||leg.state==='fra')){
+      if(kind==='FRA')fra.add(leg.toIndex)
+      const [,,lo,hi]=best.row
+      leg.sectionReview=leg.level==null||leg.level<lo||leg.level>hi
+      leg.published=kind
+      leg.sectionText='Published SRD '+(kind==='FRA'?'FRA':'direct')+' section · To '+best.end+(leg.sectionReview?' · Review SRD level':'')
+    }
+    if(best.bypass?.resumes&&leg.fromIndex>=best.bypass.rejoin&&leg.state==='ok'){
+      leg.sectionText='SRD airway match'
+    }
+    if(leg.toIndex===best.bypass?.rejoin){
+      if(best.bypass.skipped.length)leg.bypass=best.bypass.skipped
+      else leg.routeChange=best.bypass.via
+      leg.sectionText=best.bypass.text
+    }
+  }
+  return best.bypass?.summary
 }
 // Record the airway token that crosses an exit without changing filed token indices.
 function airwayExits(t,rows){
@@ -273,6 +405,118 @@ function compareDirect(expected,submitted,levels){
   if(i!==filed.length||j!==published.length||!differences.length)return null
   return differences.join('. ')+'. Verify DCT eligibility'+(review?' and altitude limits':'')+'.'
 }
+// ENR 4.4 restrictions attach to a particular role at a fix, not a whole DCT leg.
+function fraChecks(f,{t,levels},matches,fraLegs=new Set()){
+  const checks=new Map()
+  if(!db.fra)return checks
+  t.forEach((fix,i)=>{
+    if(!own(db.fra,fix))return
+    const [roles,note,floor]=db.fra[fix]
+    const rules={}
+    for(const m of note.matchAll(/FRA \(([IEXAD]+)\):\s*(.*?)(?= FRA \(|$)/g))
+      for(const role of m[1])rules[role]=m[2]
+    const prev=i-(t[i-1]==='DCT'?2:1),next=i+(t[i+1]==='DCT'?2:1)
+    const inbound=t[i-1]==='DCT'||fraLegs.has(i),outbound=t[i+1]==='DCT'||fraLegs.has(next)
+    const from=t[prev],to=t[next]
+    const before=inbound?levels[prev]:levels[i],after=levels[i]
+    if((!inbound&&!outbound)||(f.flight_rules&&f.flight_rules!=='I'))return
+    const connects=(role,airport)=>roles.includes(role)&&airport&&rules[role]?.split(/[, ]+/).includes(airport)
+    const exit=matches.some(r=>r[0]===fix)||(!own(points,to)&&own(airports,f.departure))
+    const entry=outbound&&(!inbound||!own(points,from))&&own(airports,f.arrival)&&!own(airports,f.departure)
+    let role
+    if(outbound&&connects('D',f.departure))role='D'
+    else if(inbound&&connects('A',f.arrival))role='A'
+    else if(entry&&roles.includes('E'))role='E'
+    else if(inbound&&roles.includes('X')&&(exit||!roles.includes('I')&&!roles.includes('E')))role='X'
+    else if(outbound&&roles==='E')role='E'
+    else if(inbound&&outbound&&roles.includes('I'))role='I'
+    if(!role)return
+    const level=role==='E'||role==='D'?after:before
+    // Use the local FRA floor and the level on the relevant side of the connection.
+    if(level==null||level<(floor??245)||level>660)return
+    // An FIR boundary can be an intermediate point in upper FRA.
+    const upper=rules.I?.match(/^ABV FL\s*(\d+)/)
+    const lower=rules[role]?.match(/^BLW FL\s*(\d+)/)
+    if((role==='E'||role==='X')&&upper&&lower&&upper[1]===lower[1]&&
+       level>+upper[1]&&inbound&&outbound&&before===after)role='I'
+    const rule=rules[role]||''
+    const point={fix,roles:role,note:rule?'FRA ('+role+'): '+rule:'',state:'info'}
+    checks.set(i,point)
+    point.role=role
+    const band=rule.match(/^(ABV|BLW) FL\s*(\d+)/)
+    if(band){
+      point.limit=(band[1]==='ABV'?'>':'<')+band[2]
+      if((band[1]==='ABV'?level<=+band[2]:level>=+band[2])){
+        point.level=level
+        point.state='skip'
+        point.text=fix+' · Check FRA role at '+showLevel(level)+' · '+point.note
+      }
+      return
+    }
+    const parity=rule.match(/^(ODD|EVEN) FL(.*)$/)
+    if(!parity||parity[2]&&!(parity[2]===' to UP16 Only'&&t[i+1]==='UP16'))return
+    point.limit=parity[1]
+    const change=before!=null&&after!=null&&before!==after&&role!=='E'
+    const series=seriesAt(level)
+    point.state=change||!floor||!series?'skip':series===parity[1].toLowerCase()?'ok':'bad'
+    point.level=level
+    point.text=fix+' · FRA '+role+' requires '+parity[1].toLowerCase()+' levels · '+
+      (change?showLevel(before)+' → '+showLevel(after)+' at fix, review crossing level':
+       showLevel(level)+(point.state==='skip'?' · review FRA applicability':''))
+  })
+  return checks
+}
+// Simulation heuristic only. Never infer an arrival from the end of UK coverage.
+let phaseMiles=20
+try{
+  const saved=localStorage.getItem('ground.phaseMiles')
+  if(saved!==null&&Number.isInteger(+saved)&&+saved>=0&&+saved<=100)phaseMiles=+saved
+}catch{}
+function terminalReviews(f,filed,matches,coverage){
+  const reviews=new Map()
+  if(!phaseMiles||!matches.length||f.flight_rules&&f.flight_rules!=='I')return reviews
+  const {t,levels}=filed
+  const full=matches.some(r=>r[0]===f.arrival)
+  const rows=matches.filter(r=>r[0]===(full?f.arrival:matches[0][0]))
+  const length=coverage.get(rows[0][0])
+  let end=length-1
+  if(t[end]==='DCT')end--
+  function consider(arriving){
+    if(end<4||arriving&&(!full||!own(airports,f.arrival)))return
+    const edge=arriving?end-1:1,step=arriving?-2:2
+    const w=t[edge],level=levels[edge-1]
+    if(!own(ways,w)||!seriesAt(level)||!rows.some(r=>level<=r[3]&&(r[2]==='MC'||level>=r[2])))return
+    let i=edge,nm=0
+    const indices=[],series=new Set()
+    // Count the whole terminal airway, even when split by explicitly filed fixes.
+    for(;i>0&&i<end&&t[i]===w;i+=step){
+      if(levels[i-1]!==level)return
+      const line=path(t[i-1],w,t[i+1])
+      if(!line)return
+      for(const [j,r] of airwayRules(w,line).entries()){
+        const problem=assess([r],level)
+        if(r.review||!problem.series)return
+        series.add(problem.series)
+        const [a,b]=points[line[j]], [c,d]=points[line[j+1]],rad=Math.PI/180
+        const h=Math.sin((c-a)*rad/2)**2+Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2
+        nm+=2*3440.065*Math.asin(Math.sqrt(h))
+      }
+      indices.push(i)
+    }
+    if(!(nm>0&&nm<=phaseMiles)||i<1||i>=end||!own(ways,t[i])||levels[i-1]!==level)return
+    const next=path(t[i-1],t[i],t[i+1])
+    if(!next||assess(airwayRules(t[i],next),level).state!=='ok')return
+    const phase=arriving?'arrival descent':'departure climb'
+    const first=Math.min(...indices)-1,last=Math.max(...indices)+1
+    const text=w+' '+t[first]+'–'+t[last]+' · '+nm.toFixed(1)+' NM · '+[...series].join('/')+
+      ' levels in cruise · Possible '+phase+' · '+showLevel(level)+' permitted on '+t[i]
+    const review={state:'skip',phase,text}
+    for(const index of indices)reviews.set(index,review)
+  }
+  if(own(airports,f.departure))consider(false)
+  consider(true)
+  return reviews
+}
 function check(f={}){
   const filed=profile(f.route,f.altitude,f.flight_rules)
   const {t,levels,changes}=filed, legs=[],unknown=[]
@@ -297,7 +541,7 @@ function check(f={}){
     let prefix=crossing?[...t.slice(0,crossing.i+1),end]:t
     // The destination is also a separate flight plan field. An SRD's
     // terminal DCT to that airport can be implicit after the last fix.
-    if(end===f.arrival&&own(airports,end)){
+    if(end===f.arrival){
       if(prefix.at(-1)===end)prefix=prefix.slice(0,-1)
       if(expected.length>1&&expected.at(-1)==='DCT'&&prefix.at(-1)!=='DCT')expected.pop()
     }
@@ -313,22 +557,26 @@ function check(f={}){
       for(const index of indices.fra)fra.add(index)
     }
   }
+  filed.reviews=terminalReviews(f,filed,matches,coverage)
+  const phaseNotes=[...new Set(filed.reviews.values())]
   for(const row of rows){
     const full=row[0]===f.arrival
     if(!full&&!coverage.has(row[0]))continue
     const length=coverage.get(row[0])??t.length
     const missingChange=!matches.includes(row)&&changes.some(c=>c.i<length-(full?0:1)&&!tokens(row[1]).includes(c.fix))
-    bands.set(row,missingChange?{state:'skip',text:'Level change off alternative · review'}:bandCheck(row,filed,length,full,matches.includes(row)&&own(airports,f.departure)))
+    const band=missingChange?{state:'skip',offRoute:true,text:'Level change off alternative · review'}:bandCheck(row,filed,length,full,matches.includes(row)&&own(airports,f.departure))
+    bands.set(row,phaseNotes.length&&matches.includes(row)&&band.state!=='bad'?
+      {...band,state:'skip',phase:true,text:phaseNotes.map(p=>p.text).join(' · ')+(band.state==='skip'?' · '+band.text:'')}:band)
   }
-  matches.sort((a,b)=>Number(b[0]===f.arrival)-Number(a[0]===f.arrival))
+
   const alternatives=rows.filter(row=>!matches.includes(row)&&
     (row[0]===f.arrival||(!domestic.length&&coverage.has(row[0]))||matches.some(m=>m[0]===row[0])))
   const options=[...matches,...alternatives]
   const inferred=[...exits].filter(([,x])=>x.inferred)
   const exitNote=inferred.map(([end,x])=>'Possible exit '+end+' on '+x.w+' · '+x.b+' is outside UK data. Verify continuation.').join(' ')
-  const deviation=!matches.length&&t.length&&options.length&&!inferred.length?
+  let deviation=!matches.length&&t.length&&options.length&&!inferred.length?
     airwayDeviation(t,options.filter(r=>bands.get(r).state!=='bad'))||'Filed routing differs from the published routes to '+[...new Set(options.map(r=>r[0]))].join(', ')+'.':''
-  // Preserve level priority, then prefer the filed route and its departure fix.
+  // Keep matches together and use routing distance to order comparable alternatives.
   const rank={ok:0,skip:1,bad:2}
   const departureFix=token=>{
     const stem=token?.replace(/\d[A-Z]$/,'')
@@ -338,10 +586,10 @@ function check(f={}){
   const preference=row=>matches.includes(row)?0:
     first&&departureFix(tokens(row[1])[0])===first?1:2
   // Check the directional series separately from the SRD's numeric range.
-  const seriesIssues=new Map()
+  const seriesIssues=new Map(),alternativeIssues=new Map()
   if(!f.flight_rules||f.flight_rules==='I'){
     for(const row of options){
-      if(!matches.includes(row)&&bands.get(row).state!=='ok')continue
+      if(!matches.includes(row)&&(bands.get(row).state==='bad'||bands.get(row).offRoute))continue
       const length=coverage.get(row[0])??t.length
       const full=row[0]===f.arrival
       const route=matches.includes(row)?t.slice(0,full?length:length-1):tokens(row[1])
@@ -353,17 +601,53 @@ function check(f={}){
         const w=route[i+1]
         if(!own(ways,w))continue
         const line=path(route[i],w,route[i+2])
-        if(!line)continue
-        const mismatch=seriesConflict(airwayRules(w,line),level)
-        if(mismatch){seriesIssues.set(row,mismatch);break}
+        if(!line){
+          if(!matches.includes(row)&&!alternativeIssues.has(row))alternativeIssues.set(row,{state:'skip',text:w+' · No UK path · review'})
+          continue
+        }
+        const rules=airwayRules(w,line)
+        if(!matches.includes(row)){
+          const result=assess(rules,level)
+          if(result.state!=='ok'&&(!alternativeIssues.has(row)||result.state==='bad'))alternativeIssues.set(row,result)
+        }
+        const mismatch=seriesConflict(rules,level)
+        if(mismatch&&!(matches.includes(row)&&filed.reviews.has(i+1))){seriesIssues.set(row,mismatch);break}
       }
     }
   }
   // Count a level conflict once, even when both the SRD and airway flag it.
-  const priority=row=>Math.max(rank[bands.get(row).state],seriesIssues.has(row)?1.5:0)
-  options.sort((a,b)=>Number(b[0]===f.arrival)-Number(a[0]===f.arrival)||
-    priority(a)-priority(b)||
-    preference(a)-preference(b))
+  const priority=row=>{
+    const band=bands.get(row)
+    if(band.offRoute)return rank.bad
+    if(band.series)return 1.5
+    return Math.max(rank[band.state],seriesIssues.has(row)?1.5:0)
+  }
+  const comparisons=new Map()
+  for(const row of options){
+    const [end,s]=row
+    comparisons.set(row,comparisonTokens(standardRoute(s,end),end,f.route,exits.get(end),f.arrival))
+  }
+  const exact=new Set(matches)
+  // Use the furthest equally suitable exit, independent of workbook row order.
+  const extent=(a,b)=>coverage.get(b[0])-coverage.get(a[0])
+  const byLevel=(a,b)=>priority(a)-priority(b)
+  const byDestination=(a,b)=>Number(b[0]===f.arrival)-Number(a[0]===f.arrival)
+  matches.sort((a,b)=>byDestination(a,b)||byLevel(a,b)||extent(a,b))
+  const alternativeRank=r=>Math.max(rank[bands.get(r).state],rank[alternativeIssues.get(r)?.state]||0)
+  options.sort((a,b)=>{
+    const group=Number(exact.has(b))-Number(exact.has(a))
+    if(group)return group
+    const destination=byDestination(a,b)
+    if(exact.has(a)){
+      const pa=priority(a),pb=priority(b)
+      // Numeric and parity failures are both conflicts. Prefer a destination
+      // over an exit within the same assessment, then the closest level band.
+      return Math.ceil(pa)-Math.ceil(pb)||destination||pa-pb||extent(a,b)
+    }
+    return alternativeRank(a)-alternativeRank(b)||
+      comparisons.get(a).differences-comparisons.get(b).differences||
+      destination||preference(a)-preference(b)
+  })
   const equivalent=!matches.length&&options.find(row=>directCandidates.has(row)&&
     bands.get(row).state!=='bad'&&!seriesIssues.has(row))
   let last=-1
@@ -377,7 +661,8 @@ function check(f={}){
       const tested=via.length===1&&own(ways,w)
       const line=tested&&path(a,w,x)
       const rules=line?airwayRules(w,line):[]
-      const vertical=line?assess(rules,levels[last]):null
+      const phase=filed.reviews.get(last+1)
+      const vertical=line?(phase?{...phase}:assess(rules,levels[last])):null
       if(vertical)vertical.range=airwayDisplay(line,rules)
       if(vertical?.state==='bad'&&!vertical.direction&&!vertical.series){
         vertical.state='skip'
@@ -391,13 +676,20 @@ function check(f={}){
           if(supported)vertical.state='ok'
         }else vertical.text+=' · review level'
       }
-      legs.push({w:w||'Direct',level:levels[last],vertical,line:line||[a,x],state:tested?(line?'ok':'bad'):fra.has(i)?'fra':'skip'})
+      legs.push({fromIndex:last,toIndex:i,w:w||'Direct',level:levels[last],vertical,line:line||[a,x],state:tested?(line?'ok':'bad'):fra.has(i)?'fra':'skip'})
     }
     last=i
   })
   t.forEach((x,i)=>{
     if(own(ways,x)&&(!own(points,t[i-1])||!own(points,t[i+1])))unknown.push(x)
   })
+  // Use the same destination-aware comparison for ordering, labels and the deviation summary.
+  const displayOptions=options
+  const candidates=matches.length?options.filter(r=>matches.includes(r)&&r[0]===matches[0][0]):
+    displayOptions.filter(r=>bands.get(r).state==='ok'&&!seriesIssues.has(r))
+      .sort((a,b)=>comparisons.get(a).differences-comparisons.get(b).differences).slice(0,1)
+  const bypass=srdSections(t,legs,candidates,f.arrival,fra)
+  if(bypass&&deviation&&!equivalent)deviation=bypass
   const status=!t.length?'No route':legs.some(l=>l.state==='bad')?'Airway gap':
     legs.some(l=>l.vertical?.direction)?'Wrong direction':
     equivalent?'SRD equivalent (DCT)':matches.length?(matches.some(r=>r[0]===f.arrival)?'SRD match':'SRD match (Exit)'):deviation?'SRD deviation':'Review'
@@ -410,12 +702,25 @@ function check(f={}){
   const departureReview=!issue&&status.startsWith('SRD match')&&relevant.length&&
     relevant.every(r=>bands.get(r).climbFix)?bands.get(relevant[0]):null
   const reasons=new Set()
-  if(departureReview)reasons.add(status+' to '+relevant[0][0]+' · '+departureReview.text)
-  if(conflict)for(const row of relevant)reasons.add(bands.get(row).text)
+  if(status==='SRD deviation'&&deviation)reasons.add(deviation)
+
+  if(conflict){
+    const within=relevant.filter(r=>!bands.get(r).outside)
+    for(const row of within.length?within:relevant)reasons.add(bands.get(row).text)
+  }
   if(issue)reasons.add(issue.text)
+  const fraPoints=fraChecks(f,filed,matches,fra)
+  const warnings=[...fraPoints.values()].filter(p=>p.state==='bad'||p.state==='skip')
+  for(const p of warnings.sort((a,b)=>Number(b.state==='bad')-Number(a.state==='bad')))reasons.add(p.text)
+  if(departureReview)reasons.add(status+' to '+relevant[0][0]+' · '+departureReview.text)
+  const phaseStatus=phaseNotes.length>1?'Review climb and descent':phaseNotes.length?'Review '+phaseNotes[0].phase:null
+  for(const p of phaseNotes)reasons.add(p.text)
   const summary=departureReview?'Review departure level':issue&&status.startsWith('SRD match')?'Level mismatch':transition?'Airway transition mismatch':
     status.startsWith('SRD match')?(conflict?'Level mismatch':mcReview?'MC review':status):status
-  return {status:summary,departureReview,reasons:[...reasons],seriesIssues,issue,transition,legs,unknown,matches,options,equivalent,deviation:directCandidates.get(equivalent)||deviation,t,bands,changes,exitNote,exits}
+  const fraStatus=warnings.some(p=>p.state==='bad')?'Level mismatch':warnings.length?'Review FRA level':null
+  const useFra=fraStatus&&(summary.startsWith('SRD match')||departureReview||summary==='Review'||summary==='SRD equivalent (DCT)')
+  const reviewPhase=phaseStatus&&(summary.startsWith('SRD match')||summary==='MC review')
+  return {status:useFra?fraStatus:reviewPhase?phaseStatus:summary,fraPoints,departureReview,alternativeIssues,comparisons,displayOptions,reasons:[...reasons],seriesIssues,issue,transition,legs,unknown,matches,options,equivalent,deviation:directCandidates.get(equivalent)||deviation,t,bands,changes,exitNote,exits}
 }
 
 

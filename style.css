@@ -64,11 +64,13 @@ footer{margin:5px 0;line-height:1.3}
 #srd-search{margin:0 0 0 auto;min-width:0;max-width:230px;padding:4px 7px}
 #srd-search::placeholder{color:#afc0d4}
 @media(max-width:420px){.srd-heading h3{font-size:11px;letter-spacing:0}}
-.standard{display:grid;grid-template-columns:max-content minmax(0,1fr) max-content max-content;align-items:start;gap:3px 6px;margin-top:8px}
+.srd-entry{border:1px solid #344862;border-radius:5px;padding:6px 9px;margin-top:6px}
+.standard{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:start;gap:3px 6px}
 .route-label{grid-column:1;color:#afc0d4;font:600 12px/1.4 system-ui;padding-top:2px}
 .standard code{min-width:0;margin:2px 0}
 .standard .full-route{font:400 12px/1.35 Consolas,monospace;color:#b9cbe0;overflow-wrap:anywhere}
-.route-actions{display:flex;gap:4px;flex-wrap:wrap}
+.route-actions{display:flex;gap:4px;flex-wrap:wrap;margin:3px 0 5px}
+.standard .route-actions{grid-column:2}
 .standard .filed{display:none;color:#ffc879}
 .standard.comparing .filed{display:block}
 .standard mark{background:none;color:inherit}
@@ -82,8 +84,6 @@ footer{margin:5px 0;line-height:1.3}
 .proposal{color:#d49aff}
 button.proposal[aria-pressed=true]{background:#42295c;border-color:#d49aff}
 @media(max-width:600px),(min-width:851px) and (max-width:1000px){
-  .standard{grid-template-columns:max-content minmax(0,1fr) max-content}
-  .route-actions{grid-column:2/-1}
   button,select,input{min-height:32px}
 }
 header{flex-wrap:wrap;gap:6px 10px}
@@ -99,6 +99,21 @@ dialog dt{font-weight:600}
 dialog dd{margin:1px 0 9px}
 dialog a{color:#85bdff}
 dialog>button{margin-top:14px}
+.try-route,#trial-inputs button[type=submit]{color:#8af2d7;border-color:#418b80;background:#15383d;margin:0;padding:3px 8px}
+#trial{width:min(880px,96vw)}
+#trial form:first-child{z-index:1}
+#trial p:empty{display:none}
+#trial-original{display:block;margin-top:10px}
+#trial-inputs{display:grid;position:static;grid-template-columns:76px minmax(0,1fr);align-items:start;gap:6px 10px}
+#trial-inputs input,#trial-route{width:100%;padding:7px}
+#trial-route{display:block;margin-top:2px;background:#091625;border:1px solid #425a76;color:#eff7ff;font:600 14px/1.4 Consolas,monospace;border-radius:5px;resize:vertical}
+#trial-inputs div{grid-column:1/-1}
+.trial-actions{display:flex;gap:7px;flex-wrap:wrap}
+#trial-copy:disabled{opacity:.5}
+#trial-result h3:first-child{color:#85d9ff}
+#trial-profile{margin:8px 0}
+#trial-profile summary{padding:6px;color:#bdd8ef}
+@media(max-width:550px){#trial-inputs{grid-template-columns:1fr}#trial-level{max-width:100px}}
 .report-links{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0}
 .report-links a{padding:7px 10px;border:1px solid #53cbb5;color:#60e4c4;border-radius:5px;text-decoration:none}
 .report-links a:hover{background:#1b3545}
