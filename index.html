@@ -5,16 +5,17 @@
 <title>Ground | UK flight plan checker</title>
 <link rel="stylesheet" href="style.css">
 <header><strong><span>✈</span> Ground</strong> UK FLIGHT PLAN CHECKER
-<span id="version">v0.1.1 Beta</span>
-<b id="feed" role="status">Connecting…</b>
+<span id="version">v0.2.7 Beta</span>
+<b id="feed" role="status">Loading data…</b><input hidden type="file" id="bundle-file" aria-label="Open navigation.bin" accept=".bin">
 <button data-panel="help">About &amp; help</button>
 <button data-panel="feedback">Feedback</button></header>
 <main>
 <nav><label>Monitor airport <select id="airport"></select></label>
 <label>Show <select id="scope"><option value="departures">Departures only</option><option value="all">All ground traffic</option></select></label>
+<label>Movement <select id="movement-filter" title="Moved aircraft with a squawk mismatch remain visible"><option value="all">All movements</option><option value="unmoved">Not moved + mismatches</option></select></label>
 <label>Filter traffic <input id="search" placeholder="Callsign, pilot or airport"></label>
-<button id="mode">Try examples</button></nav>
-<div class="grid"><section><h2>Ground traffic <span id="count"></span></h2>
+<button id="report" disabled aria-live="polite" title="Copy the selected flight and validation results">Report Results</button></nav>
+<div class="grid"><section><h2>Ground traffic <span id="count"></span><small id="filter-counts"></small></h2>
 <div id="list"></div></section>
 <section id="detail"></section></div>
 <footer>VATSIM simulation only · Estimated ground traffic within 3 NM, ±220 ft of field elevation and ≤65 kt.
@@ -34,11 +35,19 @@
   </form>
   <div id="trial-result" aria-live="polite"></div>
 </dialog>
+<dialog id="report-dialog" aria-labelledby="report-heading">
+  <form method="dialog"><h2 id="report-heading">Copy report with Ctrl+C</h2><button>Close</button></form>
+  <textarea readonly rows="16" id="report-text" aria-label="Flight report" style="width:100%"></textarea>
+</dialog>
 <dialog id="help" aria-labelledby="help-title">
   <form method="dialog"><h2 id="help-title">About Ground <span id="release"></span></h2><button>Close</button></form>
   <p>Ground helps VATSIM Delivery and Ground controllers check filed UK routes. For simulation only. Never use it for real-world flight planning or navigation.</p>
   <h3>Check a departure</h3>
-  <p>Choose an airport and select an aircraft. Switch to All ground traffic to include arrivals and unfiled flights. Try examples shows simulated Heathrow departures. Return to live restores your airport.</p>
+  <p>Choose an airport and select an aircraft. Switch to All ground traffic to include arrivals and unfiled flights. Report Results copies the selected filed route, UK checks, RAD references and all SRD options, including filtered entries. It omits the pilot name, CID and private controller notes.</p>
+  <p>SQ shows the set code followed by the assigned code. Green means they match. A mismatch turns from amber to red once the aircraft has moved at least 10 metres. A dash means unavailable or unassigned. With Not moved + mismatches selected, moved aircraft stay visible only while their squawk mismatch persists. Report Results includes both codes.</p>
+  <p>Moving and Stopped use the latest reported groundspeed. Moved ≥10 m stays visible after the aircraft has travelled at least 10 metres from its first observed position at this airport. This is an estimate and cannot identify a stand or earlier movement. Positions are kept in this tab across refreshes.</p>
+  <button id="mode">Try examples</button>
+  <p>Try examples shows simulated Heathrow departures. Return to live here to restore your airport.</p>
   <p>Traffic refreshes every 15 seconds. Session time measures the current connection. A stale feed may still show aircraft that have disconnected.</p>
   <h3>Private notes</h3>
   <p>Select the note icon on a traffic card to type a reminder. Notes save automatically in this tab. Amber means a note is saved. Select the icon again to hide it, or erase the text to clear it. Notes stay with the pilot connection through route amendments and clear on disconnect.</p>
@@ -61,6 +70,11 @@
   </dl>
   <h3>Vertical profile</h3>
   <p>Expand the panel below the map to compare filed levels with the odd and even cruising bands. Fixes are equally spaced. The dashed line marks a common maximum for matching destination routes when one is available in view. Scroll sideways for longer routes.</p>
+  <h3>RAD and cross-border coverage</h3>
+  <p>EUROCONTROL RAD review lists selected UK airport-pair caps, departure fixes, direct legs, conditional areas and departure patterns. Expand a reference to read its conditions. The checks omit live activation and many restrictions. An SRD match does not confirm RAD compliance.</p>
+  <p>The dotted map continuation shows the next filed fix where data supports it. A unique airway continuation lets the UK check include an omitted exit. Unconfirmed joins remain subject to review. Geometry alone cannot confirm direction, levels or availability.</p>
+  <p>Ireland uses AirNav Ireland ENR 3.3 and 4.4. Belgian and Dutch coverage uses selected route examples, which may omit intermediate fixes. Check current availability separately. Coordinates adapted from the <a href="https://github.com/VATSIM-UK/UK-Sector-File">VATSIM UK Sector File</a> 2026/12, GPL-3.0 (<a href="sector-source.zip">source and licence</a>).</p>
+  <p>French data adapted from DGAC / SIA France, AIP ENR 3.2 and 4.4, <span id="fr-date"></span>, <a href="https://www.sia.aviation-civile.gouv.fr/pub/media/news/file/l/i/licenceopendata-vf_2.pdf">Licence Ouverte</a>.</p>
   <h3>Partial SRD matches</h3>
   <p>SRD FRA and SRD DCT identify routing that agrees with a published free route section or direct leg, even if another section deviates. An amber bypass names skipped airway fixes. These comparisons do not confirm current availability. Check applicable RAD restrictions and notes.</p>
   <h3>Free route airspace (FRA)</h3>
@@ -68,7 +82,7 @@
   <p>Expand FRA waypoints under UK airway check to see the published FRA remarks. The checker infers roles from the route and does not verify airspace activation, every direct leg or the actual climb profile.</p>
   <h3>Departure climbs and arrival descents</h3>
   <label>Maximum terminal airway length (NM) <input id="phase-miles" type="number" min="0" max="100" step="1" style="display:inline-block;width:80px"></label>
-  <p>Default 20 NM. Set to 0 to disable. This simulation estimate flags a possible climb or descent when only the odd/even rule conflicts on a short first or last airway and the adjacent airway permits the same level. It requires an SRD match and, for descents, a matching destination. A dashed amber line marks the filed level for review. This is not a published exemption.</p>
+  <p>Default 60 NM. Set to 0 to disable. This simulation estimate flags a possible climb or descent when only the odd/even rule conflicts on the first or last airway within this distance and the adjacent airway permits the same level. It requires an SRD match and, for descents, a matching destination. A dashed amber line marks the filed level for review. This is not a published exemption.</p>
   <h3>Airway levels</h3>
   <p>Each named airway shows the published cruising level range and odd or even series for the direction flown. Changes along a leg are labelled by fix. The checker uses explicit flight level series even when the airway base is in feet. Check separate minimum altitudes and local transition conditions manually.</p>
   <h3>Compare and copy</h3>
@@ -93,9 +107,11 @@
   </div>
   <a href="https://github.com/johnb-atc/flight-plan-checker/issues" target="_blank" rel="noopener noreferrer">Browse existing reports ↗</a>
 </dialog>
-<script src="data.js"></script><script src="map.js"></script><script src="check.js"></script><script src="levels.js"></script><script src="app.js"></script>
+<script src="bundle.js"></script>
+<script src="loader.js" defer></script>
 <script>
-{
+function setupPanels(){
+  document.getElementById('fr-date').textContent=RAD.start
   const version=document.getElementById('version').textContent
   const cycle=document.getElementById('cycle').textContent
   document.getElementById('release').textContent=version

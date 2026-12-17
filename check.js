@@ -69,12 +69,17 @@ function flightLevel(value,rules){
   if(level)return Number(level[1])||null
   return /^\d+$/.test(raw)&&Number(raw)>0?Number(raw)/100:null
 }
-function profile(route,altitude,rules){
+function profile(route,altitude,rules,departure){
   const t=tokens(route)
   const raw=(route||'').trim().toUpperCase().split(/\s+/)
+  let offset=0
+  // A departure/runway token is metadata. Do not drop a different airport or a speed/level change.
+  if(t.length>1&&t[0]===departure&&/^[A-Z]{4}\/(?:0[1-9]|[12]\d|3[0-6])[LCR]?$/.test(raw[0])){
+    t.shift();raw.shift();offset++
+  }
   // Ignore boundary procedure names only when the adjacent fix confirms the stem.
   const procedure=(name,fix)=>own(points,fix)&&name===fix+name.slice(-2)&&/\d[A-Z]$/.test(name)
-  if(t.length>1&&procedure(t[0],t[1])){t.shift();raw.shift()}
+  if(t.length>1&&procedure(t[0],t[1])){t.shift();raw.shift();offset++}
   if(t.length>1&&procedure(t.at(-1),t.at(-2)))t.pop()
   let level=flightLevel(altitude,rules)
   const changes=[]
@@ -86,7 +91,7 @@ function profile(route,altitude,rules){
     }
     return level
   })
-  return {t,levels,changes}
+  return {t,levels,changes,offset}
 }
 const showLevel=n=>n==null?'Level unknown':'FL'+String(n).padStart(3,'0')
 // Advisory only. Require a whole, verified departure airway below the SRD floor.
@@ -147,11 +152,10 @@ function airwayDeviation(t,options){
 function standardRoute(s,end){
   return tokens(s).at(-1)===end?s:s.trimEnd()+' '+end
 }
-function comparisonTokens(standard,end,filed,crossing,arrival){
+function comparisonTokens(standard,end,filed,crossing,arrival,departure){
   const result={added:new Set(),removed:new Set(),differences:Infinity}
   if(!filed?.trim())return result
-  const raw=tokens(filed),plan=profile(filed).t
-  const offset=raw[0]===plan[0]?0:1
+  const {t:plan,offset}=profile(filed,null,null,departure)
   const expected=tokens(standard)
   if(end===arrival||own(airports,end)){
     // Destination and trailing direct link are normally omitted from the flight plan.
@@ -162,7 +166,7 @@ function comparisonTokens(standard,end,filed,crossing,arrival){
   }else{
     const exit=plan.indexOf(end)
     if(exit>=0&&exit===plan.lastIndexOf(end))plan.length=exit+1
-    else if(exit<0&&crossing?.inferred&&!crossing.ambiguous){
+    else if(exit<0&&(crossing?.inferred||crossing?.confirmed)&&!crossing.ambiguous){
       const joins=plan.flatMap((w,i)=>w===crossing.w&&plan[i+1]===crossing.b?[i]:[])
       if(joins.length!==1)return result
       plan.length=joins[0]+1
@@ -467,11 +471,16 @@ function fraChecks(f,{t,levels},matches,fraLegs=new Set()){
   return checks
 }
 // Simulation heuristic only. Never infer an arrival from the end of UK coverage.
-let phaseMiles=20
+let phaseMiles=60
 try{
   const saved=localStorage.getItem('ground.phaseMiles')
   if(saved!==null&&Number.isInteger(+saved)&&+saved>=0&&+saved<=100)phaseMiles=+saved
 }catch{}
+function distanceNM(from,to){
+  const [a,b]=points[from], [c,d]=points[to],rad=Math.PI/180
+  const h=Math.sin((c-a)*rad/2)**2+Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2
+  return 2*3440.065*Math.asin(Math.sqrt(Math.min(1,h)))
+}
 function terminalReviews(f,filed,matches,coverage){
   const reviews=new Map()
   if(!phaseMiles||!matches.length||f.flight_rules&&f.flight_rules!=='I')return reviews
@@ -493,21 +502,23 @@ function terminalReviews(f,filed,matches,coverage){
       if(levels[i-1]!==level)return
       const line=path(t[i-1],w,t[i+1])
       if(!line)return
+      let mismatch=false
       for(const [j,r] of airwayRules(w,line).entries()){
         const problem=assess([r],level)
-        if(r.review||!problem.series)return
-        series.add(problem.series)
-        const [a,b]=points[line[j]], [c,d]=points[line[j+1]],rad=Math.PI/180
-        const h=Math.sin((c-a)*rad/2)**2+Math.cos(a*rad)*Math.cos(c*rad)*Math.sin((d-b)*rad/2)**2
-        nm+=2*3440.065*Math.asin(Math.sqrt(h))
+        if(r.review||problem.state!=='ok'&&!problem.series)return
+        if(problem.series){
+          mismatch=true
+          series.add(problem.series)
+        }
+        nm+=distanceNM(line[j],line[j+1])
       }
-      indices.push(i)
+      if(mismatch)indices.push(i)
     }
-    if(!(nm>0&&nm<=phaseMiles)||i<1||i>=end||!own(ways,t[i])||levels[i-1]!==level)return
+    if(!indices.length||!(nm>0&&nm<=phaseMiles)||i<1||i>=end||!own(ways,t[i])||levels[i-1]!==level)return
     const next=path(t[i-1],t[i],t[i+1])
     if(!next||assess(airwayRules(t[i],next),level).state!=='ok')return
     const phase=arriving?'arrival descent':'departure climb'
-    const first=Math.min(...indices)-1,last=Math.max(...indices)+1
+    const first=arriving?i+1:0,last=arriving?end:i-1
     const text=w+' '+t[first]+'–'+t[last]+' · '+nm.toFixed(1)+' NM · '+[...series].join('/')+
       ' levels in cruise · Possible '+phase+' · '+showLevel(level)+' permitted on '+t[i]
     const review={state:'skip',phase,text}
@@ -518,11 +529,49 @@ function terminalReviews(f,filed,matches,coverage){
   return reviews
 }
 function check(f={}){
-  const filed=profile(f.route,f.altitude,f.flight_rules)
-  const {t,levels,changes}=filed, legs=[],unknown=[]
+  let filed=profile(f.route,f.altitude,f.flight_rules,f.departure)
   const rows=own(standards,f.departure)?standards[f.departure]:[]
   const domestic=rows.filter(r=>r[0]===f.arrival)
-  const exits=rows.length&&!domestic.length?airwayExits(t,rows):new Map()
+  const exits=rows.length&&!domestic.length?airwayExits(filed.t,rows):new Map()
+  // Resolve the boundary from both ends, even on bidirectional UK routes.
+  // UK direction and level checks still run on the resulting segment.
+  if(typeof regions!=='undefined'){
+    const t=filed.t, joins=[]
+    for(let i=1;i<t.length-1;i++){
+      const a=t[i-1],w=t[i],b=t[i+1]
+      if(!own(ways,w)||!own(points,a)||own(points,b))continue
+      for(const region of Object.values(regions)){
+        for(const [id,line] of region.chains){
+          const end=line[0]
+          if(id!==w||!line.includes(b)||t.includes(end)||!onwardLink(end,w,b))continue
+          const uk=path(a,w,end)
+          if(!uk||uk.slice(1,-1).some(k=>boundaryFixes.has(k)||t.includes(k)))continue
+          joins.push({i,w,b,end})
+        }
+      }
+    }
+    if(joins.length===1){
+      const {i,w,b,end}=joins[0]
+      if(!exits.get(end)?.ambiguous)exits.set(end,{i,w,b,inferred:true})
+    }
+  }
+  // Split a uniquely supported airway at the FIR edge for UK checks only.
+  // Keep the original text and indices for comparison and copying.
+  if(exits.size===1&&typeof nextForeignFix==='function'){
+    const link=nextForeignFix(filed.t,exits)
+    if(link?.uk){
+      const crossing=exits.get(link.end)
+      const raw=f.route.trim().toUpperCase().split(/\s+/)
+      const joins=raw.flatMap((v,i)=>v===link.w&&raw[i+1]?.split('/')[0]===link.b?[i]:[])
+      if(joins.length===1){
+        raw.splice(joins[0]+1,0,link.end,link.w)
+        filed=profile(raw.join(' '),f.altitude,f.flight_rules,f.departure)
+        crossing.inferred=false
+        crossing.confirmed=true
+      }
+    }
+  }
+  const {t,levels,changes}=filed, legs=[],unknown=[]
   const directCandidates=new Map()
   const matches=[],fra=new Set(),bands=new Map(),coverage=new Map()
   for(const row of rows){
@@ -625,7 +674,7 @@ function check(f={}){
   const comparisons=new Map()
   for(const row of options){
     const [end,s]=row
-    comparisons.set(row,comparisonTokens(standardRoute(s,end),end,f.route,exits.get(end),f.arrival))
+    comparisons.set(row,comparisonTokens(standardRoute(s,end),end,f.route,exits.get(end),f.arrival,f.departure))
   }
   const exact=new Set(matches)
   // Use the furthest equally suitable exit, independent of workbook row order.

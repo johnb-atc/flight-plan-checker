@@ -69,6 +69,52 @@ function trafficCard(p,button){
   card.append(button,toggle,box)
   return card
 }
+function hasMoved(p){return positions.get(noteKey(p))?.moved===true}
+function squawk(p){
+  const code=value=>/^[0-7]{1,4}$/.test(String(value))?String(value).padStart(4,'0'):'—'
+  const actual=code(p.transponder),assigned=code(p.flight_plan?.assigned_transponder)
+  const none=assigned==='0000'||assigned==='—'
+  const state=none||actual==='—'?'muted':actual===assigned?'ok':hasMoved(p)?'bad':'skip'
+  return {state,label:'SQ '+actual+' / '+(none?'—':assigned),
+    report:'Squawk set '+actual+' · Assigned '+assigned+(assigned==='0000'?' (unassigned)':'')}
+}
+const movementKey='ground.positions.v1',movementMetres=10
+let positions=new Map()
+try{positions=new Map(JSON.parse(sessionStorage.getItem(movementKey)||'[]'))}catch{}
+function trackGround(airport,traffic){
+  const active=new Set()
+  let changed=false
+  for(const p of traffic){
+    const key=noteKey(p)
+    active.add(key)
+    const first=positions.get(key)
+    if(!first||first.airport!==airport){
+      positions.set(key,{airport,lat:p.latitude,lon:p.longitude,moved:false})
+      changed=true
+    }else if(!first.moved){
+      const rad=Math.PI/180
+      const metres=6371000*rad*Math.hypot(p.latitude-first.lat,
+        (p.longitude-first.lon)*Math.cos((first.lat+p.latitude)*rad/2))
+      if(metres>=movementMetres){first.moved=true;changed=true}
+    }
+  }
+  for(const [key,first] of positions){
+    if(first.airport===airport&&!active.has(key)){positions.delete(key);changed=true}
+  }
+  if(changed)try{sessionStorage.setItem(movementKey,JSON.stringify([...positions]))}catch{}
+}
+function movement(p){
+  const moved=hasMoved(p)
+  const stale=!demo&&(error||!stamp||Date.now()-stamp>60000)
+  const speed=p.groundspeed
+  const label=stale?'Last '+speed+' kt':speed>0?'Moving '+speed+' kt':'Stopped'
+  return {label:label+(moved?' · Moved ≥10 m':''),active:!stale&&speed>0}
+}
+function groundInfo(p){
+  const sq=squawk(p),motion=movement(p)
+  return '<div class="ground-info"><span class="'+sq.state+'" title="Squawk set / assigned">'+sq.label+'</span>'+
+    '<span class="'+(motion.active?'moving':'muted')+'" title="Groundspeed at last update. Moved means at least 10 m from the first position observed here.">'+esc(motion.label)+'</span></div>'
+}
 function loadFeed(data){
   const time=Date.parse(data.general.update_timestamp)
   if(!Array.isArray(data.pilots)||!time)throw Error('Feed format')
@@ -161,14 +207,58 @@ function waypointLabels(fixes,tracks){
   }
   return links+names
 }
-function plot({legs,t},proposal){
+// A DCT can be plotted by coordinates. An airway needs a published relationship.
+function onwardLink(end,w,b){
+  if(typeof regions==='undefined'||!boundaryFixes.has(end)||own(points,b))return
+  const candidates=[]
+  for(const [country,region] of Object.entries(regions)){
+    const {fixes,chains,reference}=region
+    if(!own(fixes,b))continue
+    if(w==='DCT'){
+      const [lat,lon]=points[end], [y,x]=fixes[b]
+      if(Math.hypot(lat-y,(lon-x)*Math.cos(lat*Math.PI/180))<8)
+        candidates.push({country,fixes,line:[end,b]})
+      continue
+    }
+    for(const [id,seq] of chains){
+      if(id!==w||seq[0]!==end||!seq.includes(b))continue
+      const line=seq.slice(0,seq.indexOf(b)+1)
+      if(line.slice(1).every(k=>own(fixes,k)&&!boundaryFixes.has(k)))
+        candidates.push({country,fixes,line,reference})
+    }
+  }
+  if(candidates.length===1)return candidates[0]
+}
+function nextForeignFix(t,exits){
+  if(typeof regions==='undefined')return
+  const choices=[]
+  for(const [end,x] of exits||[]){
+    if(!x.inferred||x.ambiguous)continue
+    const link=onwardLink(end,x.w,x.b)
+    const uk=path(t[x.i-1],x.w,end)
+    if(link&&uk)choices.push({end,w:x.w,b:x.b,...link,uk})
+  }
+  for(let i=0;i+2<t.length;i++){
+    const [end,w,b]=t.slice(i,i+3)
+    const link=onwardLink(end,w,b)
+    if(link)choices.push({end,w,b,...link})
+  }
+  if(choices.length===1)return choices[0]
+}
+function plot({legs,t,exits},proposal){
+  const link=nextForeignFix(t,exits)
+  const extension=link?[...(link.uk||[]).slice(0,-1),...link.line]:[]
   const extra=proposal?.legs??[]
   const keys=t.concat(proposal?.t??[]).filter(x=>own(points,x))
   if(!keys.length)return '<p>No UK fixes to plot.</p>'
   // Apply the same local longitude scale to coast, airspace and routes.
   const lonScale=Math.cos(keys.reduce((sum,k)=>sum+points[k][0],0)/keys.length*Math.PI/180)
-  const xy=k=>[points[k][1]*lonScale,-points[k][0]]
-  const coords=[...keys,...legs.concat(extra).flatMap(l=>l.line)].map(xy)
+  if(link)keys.push(link.end,link.b)
+  const xy=k=>{
+    const [lat,lon]=points[k]??link.fixes[k]
+    return [lon*lonScale,-lat]
+  }
+  const coords=[...keys,...extension,...legs.concat(extra).flatMap(l=>l.line)].map(xy)
   function axis(i){
     const v=coords.map(c=>c[i]),a=Math.min(...v),b=Math.max(...v)
     return [(a+b)/2,b-a]
@@ -191,12 +281,14 @@ function plot({legs,t},proposal){
     svg+='<polyline fill="none" stroke="#d49aff" stroke-width="6" stroke-linejoin="round" stroke-dasharray="'+(l.state==='ok'?'12 5':'3 5')+'" points="'+line(l.line)+'"/>'
   }
   for(const l of legs)svg+='<polyline fill="none" stroke-width="3" stroke="'+(l.published==='FRA'?'#85bdff':l.sectionReview?'#f4c175':l.published==='DCT'?'#60e4c4':({ok:'#60e4c4',bad:'#ff8686',skip:'#f4c175',fra:'#85bdff'})[l.state])+'" '+(l.state==='ok'?'':'stroke-dasharray="7 5"')+' points="'+line(l.line)+'"/>'
+  if(link)svg+='<polyline fill="none" stroke="#f4c175" stroke-width="2" stroke-dasharray="3 4" points="'+line(extension)+'"/>'
   const marked=new Set([...keys,...legs.concat(extra).flatMap(l=>l.line)].filter(k=>boundaryFixes.has(k)))
   const fixes=[...new Set([...marked,...keys])].map(k=>{
     const [x,y]=pos(k)
     return {k,x,y,edge:marked.has(k)}
   })
   const tracks=legs.concat(extra).flatMap(l=>l.line.slice(1).map((k,i)=>[pos(l.line[i]),pos(k)]))
+  for(let i=1;i<extension.length;i++)tracks.push([pos(extension[i-1]),pos(extension[i])])
   svg+=waypointLabels(fixes,tracks)
   for(const {k,x,y,edge} of fixes){
     svg+=edge?'<path class="boundary-fix" transform="translate('+x+' '+y+')" d="M0 -7 L7 0 0 7 -7 0Z" fill="#ffce64" stroke="#091625" stroke-width="2"><title>'+esc(k)+' · UK FIR boundary</title></path>':
@@ -204,7 +296,9 @@ function plot({legs,t},proposal){
   }
   const legend=proposal?'<div class="proposal">'+(extra.length?'Proposed route · dashed airway, dotted unchecked link':'Too few known fixes to draw this alternative')+'</div>':''
   const borderLegend=currentBorder?'<div class="boundary-key">◆ UK FIR boundary'+(marked.size?' · '+[...marked].map(esc).join(', '):'')+'</div>':'<div class="skip">FIR map unavailable for this cycle</div>'
-  return svg+'</g></svg>'+borderLegend+legend+'<div class="muted">North up · <span>Connected</span> / <span class="fra">FRA</span> / <span class="bad">Gap</span> / <span class="skip">Unchecked link</span></div>'
+  const onward=link?'<div class="muted">'+(exits?.get(link.end)?.confirmed?'UK exit on filed airway · ':link.uk?'Inferred UK exit · ':'')+esc(link.w+' · '+link.line.join(' → '))+
+    ' · '+esc(link.country)+(link.w==='DCT'?' · Direct leg unchecked':link.reference?' · Route reference only · verify current airway, direction and levels':' · Airway sequence found · direction and levels unchecked')+'</div>':''
+  return svg+'</g></svg>'+borderLegend+onward+legend+'<div class="muted">North up · <span>Connected</span> / <span class="fra">FRA</span> / <span class="bad">Gap</span> / <span class="skip">Unchecked link</span></div>'
 }
 function fullRoute(s,end,filed,crossing){
   if(!filed||own(airports,end))return ''
@@ -388,7 +482,7 @@ function verticalProfile(c,f){
   const line=(a,b,d,e,color,weight=1,dash='')=>
     '<line x1="'+a+'" y1="'+b+'" x2="'+d+'" y2="'+e+'" stroke="'+color+'" stroke-width="'+weight+'" stroke-dasharray="'+dash+'"/>'
   const showFra=segments.some(s=>s.first||s.last)
-  let svg='<svg viewBox="0 0 '+width+' '+(showFra?285:254)+'" style="min-width:'+width+'px" role="img" aria-label="Filed level and directional airway bands by waypoint">'+text(21,19,'FL')
+  let svg='<svg viewBox="0 0 '+width+' '+(showFra?304:273)+'" style="min-width:'+width+'px" role="img" aria-label="Filed level, directional airway bands and distances in nautical miles by waypoint">'+text(21,19,'FL')
   for(let fl=0;fl<=ceiling;fl+=ceiling>550?100:50){
     svg+=text(left-8,y(fl)+4,fl,'#93aabe','end')+line(left,y(fl),x(segments.length),y(fl),'#25394d')
   }
@@ -446,14 +540,21 @@ function verticalProfile(c,f){
     svg+='<circle cx="'+x(i)+'" cy="'+y(s.level)+'" r="3.5" fill="'+color+'"/>'
     if(s.level!==prev)svg+=text(x(i)+step/2,y(s.level)-8,showLevel(s.level),color)
   })
+  svg+=text(left-8,262,'Leg','#93aabe','end')
+  segments.forEach((s,i)=>{
+    const known=s.airway!=='Gap'&&s.airway!=='Unchecked'
+    const nm=known?distanceNM(s.start,s.end):null
+    const color=s.conflict?.phase?'#ffc570':'#bdd8ef'
+    svg+=text(x(i)+step/2,262,nm===null?'—':nm.toFixed(1)+' NM',color)
+  })
   if(showFra){
-    svg+=text(left-8,260,'FRA','#93aabe','end')
+    svg+=text(left-8,280,'FRA','#93aabe','end')
     function pointLabel(p,i){
       if(!p)return
       const color={bad:'#ff8589',skip:'#ffc570',ok:'#60e4c4',info:'#a9ceff'}[p.state]
       svg+='<g><title>'+esc(p.fix+' · '+(p.note||p.roles))+'</title>'+
-        text(x(i),260,p.role,color)+
-        (p.limit?text(x(i),276,p.limit,color):'')+'</g>'
+        text(x(i),280,p.role,color)+
+        (p.limit?text(x(i),296,p.limit,color):'')+'</g>'
       if(p.level&&p.state!=='ok')svg+='<circle cx="'+x(i)+'" cy="'+y(p.level)+'" r="6" fill="#091625" stroke="'+color+'" stroke-width="2.5"/>'
     }
     pointLabel(segments[0].first,0)
@@ -466,7 +567,7 @@ function verticalProfile(c,f){
     (segments.some(s=>s.published)?'<br>SRD FRA / DCT · Published routing only · No airway level band inferred':'')+
     (segments.some(s=>s.conflict?.phase)?'<br>Dashed amber · Possible climb or descent · Review cruise parity':'')+
     (showFra?'<br>FRA roles · D departure · I intermediate · A arrival · E entry · X exit · Rings mark levels to check':'')+
-    '<br>Bright outline = band containing filed level · Equal spacing by fix · Cruise bands only · No climb or descent model</div></details>'
+    '<br>Leg = distance between fixes · — = unknown<br>Bright outline = band containing filed level · Equal spacing by fix · Cruise bands only · No climb or descent model</div></details>'
 }
 // Test drafts are deliberately separate from live plans and acceptance records.
 let displayedFlight,trial
@@ -537,14 +638,16 @@ $('trial-copy').onclick=async()=>{
 $('trial').onclose=()=>{trial=null;$('trial-result').textContent=''}
 
 function assessment(c,f,proposal){
+  const onward=nextForeignFix(c.t,c.exits)
+  const exitMessage=onward?.uk?'UK exit inferred on '+onward.w+' via '+onward.end+' to '+onward.b+' · Review routing and restrictions.':c.exitNote
   return '<b class="'+tone(c.status)+'">'+c.status+'</b> · '+(c.transition?esc(c.transition):c.reasons.length?c.reasons.map(esc).join('<br>'):c.matches.length?'SRD routing matches to '+esc(c.matches[0][0]):c.deviation?'<span class="skip">'+esc(c.deviation)+'</span>':'No SRD match found')+
     (c.changes.length?'<div class=muted>Level changes · '+c.changes.map(x=>esc(x.fix)+' → '+showLevel(x.level)).join(' · ')+'</div>':'')+plot(c,proposal)+verticalProfile(c,f)+'<h3>UK airway check</h3>'+
     (c.fraPoints.size?'<details id="fra-notes"><summary>FRA waypoints · ENR 4.4</summary>'+[...c.fraPoints.values()].map(p=>
       '<div class="'+p.state+'">'+esc(p.fix+' · '+p.roles+' · '+(p.note||'No FRA level remark')+(p.text?' · '+p.text.slice(p.fix.length+3):''))+'</div>').join('')+'</details>':'')+
     (c.legs.some(l=>l.published)?'<div class="muted">Published SRD sections remain subject to RAD restrictions and current airspace availability.</div>':'')+
-    (c.exitNote?'<p class="skip">'+esc(c.exitNote)+'</p>':'')+
+    (exitMessage?'<p class="skip">'+esc(exitMessage)+'</p>':'')+
     (c.legs.map(l=>'<div class="'+(l.vertical?.state||(l.sectionReview?'skip':l.published?'ok':l.state))+'">'+esc(l.line[0]+' → '+l.line.at(-1)+' ('+l.w+')')+(l.level==null?' · Level unknown':' · Filed '+showLevel(l.level))+(l.vertical?.range?' · '+esc(l.vertical.range):'')+' · '+esc((l.vertical?.text&&l.sectionText?l.sectionText+' · '+l.vertical.text:l.vertical?.text||l.sectionText)||({bad:'No connected path on this airway',skip:l.w==='DCT'?'Verify direct routing eligibility':'Unchecked',fra:'FRA · verify airspace and level restrictions'})[l.state])+'</div>').join('')||'No testable legs')+
-    (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')
+    (c.unknown.length?'<p class="skip">Unresolved or outside coverage · '+esc(c.unknown.join(' '))+'</p>':'')+radPanel(f,c)
 }
 function detail(p,f,c,expanded=new Set()){
   displayedFlight={p,f,c}
@@ -583,7 +686,7 @@ function detail(p,f,c,expanded=new Set()){
       const range=c.bands.get(row),series=c.seriesIssues.get(row)||c.alternativeIssues.get(row)
       const band=series&&range.state==='bad'&&range.text!==series.text?{state:'bad',text:range.text+' · '+series.text}:series||range
       const label=matched.has(row)?(band.state==='ok'?'<span>Filed match</span>':range.phase&&!series?'Filed match (review)':range.climbFix&&!series?'Filed match (departure review)':'Filed match (routing only)') :row===c.equivalent?'<span class="skip">Equivalent track (DCT)</span>':'Alternative'
-      return '<div class="srd-entry" data-stars="'+starText+'">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end),c.comparisons.get(row))+'<div class="muted">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+(stars.size>1?' · STARs ':' · STAR ')+starText+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
+      return '<div class="srd-entry" data-stars="'+starText+'">'+standardLine(s,end,matched.has(row)?undefined:index,f.route,c.exits.get(end),c.comparisons.get(row))+'<div class="muted srd-summary">'+label+' · To '+esc(end)+' · '+esc(lo)+'–'+esc(hi)+(stars.size>1?' · STARs ':' · STAR ')+starText+' · <span class="'+band.state+'">'+esc(band.text)+'</span></div>'+remarks(row[5],index,expanded.has(row))+'</div>'
     }).join('')||'No matching entry or airport pair')
 }
 function cruise(value,rules){
@@ -600,35 +703,57 @@ function render(){
   const q=$('search').value.toUpperCase().trim()
   const examples=['UMLAT T418 WELIN T420 ELVOS','UMLAT T418 ELVOS',''].map((route,i)=>({
     cid:i+1,callsign:'TEST'+(i+1),name:'Example pilot',groundspeed:0,
+    transponder:['0042','2000','7000'][i],
     exampleRating:['PPL','IR','Basic Member'][i],exampleMinutes:[74,18,6][i],
-    flight_plan:route?{route,departure:'EGLL',arrival:'EGCC',aircraft_short:'A320',flight_rules:'I',altitude:'18000'}:null
+    flight_plan:route?{route,assigned_transponder:'0042',departure:'EGLL',arrival:'EGCC',aircraft_short:'A320',flight_rules:'I',altitude:'18000'}:null
   }))
   const airport=$('airport').value,departures=$('scope').value!=='all'
-  const rows=(demo?examples:pilots.filter(p=>onGround(p,airport))).filter(p=>{
+  const traffic=demo?examples:pilots.filter(p=>onGround(p,airport))
+  if(!demo&&stamp&&!error)trackGround(airport,traffic)
+  const unmovedOnly=$('movement-filter').value==='unmoved'
+  const counts=[]
+  const scoped=departures?traffic.filter(p=>p.flight_plan?.departure?.trim().toUpperCase()===airport):traffic
+  if(departures)counts.push('Departures '+scoped.length)
+  let eligible=scoped
+  if(unmovedOnly){
+    let alerts=0
+    eligible=scoped.filter(p=>{
+      if(!hasMoved(p))return true
+      if(squawk(p).state!=='bad')return false
+      alerts++
+      return true
+    })
+    counts.push('Not moved '+(eligible.length-alerts)+(alerts?' + '+alerts+' squawk alert'+(alerts===1?'':'s'):''))
+  }
+  const rows=eligible.filter(p=>{
     const f=p.flight_plan||{}
-    if(departures&&f.departure?.trim().toUpperCase()!==airport)return false
     return [p.callsign,p.name,p.cid,f.departure,f.arrival].join(' ').toUpperCase().includes(q)
   }).sort((a,b)=>a.callsign.localeCompare(b.callsign))
   if(!rows.some(p=>p.callsign===selected))selected=rows[0]?.callsign
-  $('count').textContent=rows.length
+  if(q)counts.push('Search '+rows.length)
+  $('count').textContent=rows.length+' of '+traffic.length+' shown'
+  $('filter-counts').textContent=counts.join(' · ')
   const editing=document.activeElement
   const oldSearch=$('srd-search')
+  const radOpen=new Set(Array.from($('detail').querySelectorAll('.rad details[open]'),d=>d.dataset.rule))
   const fraOpen=$('fra-notes')?.open
   const profileScroll=$('detail').querySelector?.('.profile-scroll')?.scrollLeft
   const oldFlight=overlayFlight
   const detailScroll=$('detail').scrollTop
   const scroll=$('list').scrollTop
+  displayedFlight=null
   $('list').replaceChildren()
-  $('detail').textContent=rows.length?'':q?'No matching traffic.':error?'Feed unavailable. Try examples.':!stamp?'Waiting for traffic…':departures?'No filed departures detected on the ground.':'No estimated ground traffic.'
+  $('detail').textContent=rows.length?'':q||unmovedOnly&&traffic.length?'No matching traffic.':error?'Feed unavailable. Examples are in About & help.':!stamp?'Waiting for traffic…':departures?'No filed departures detected on the ground.':'No estimated ground traffic.'
   for(const p of rows){
     const f=p.flight_plan||{},c=check(f),b=document.createElement('button')
     const done=reviews().has(reviewKey(p,f))
-    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+(done?'ok':tone(c.status))+'">'+c.status+(done?' · ✓ Accepted':'')+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude,f.flight_rules))+'</div>'+pilotInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
+    b.innerHTML='<div class="row"><b>'+esc(p.callsign)+'</b>'+esc(f.aircraft_short)+' → '+esc(f.arrival||'—')+'<small class="'+(done?'ok':tone(c.status))+'">'+c.status+(done?' · ✓ Accepted':'')+'</small></div><div class="muted">'+esc(p.name)+' · '+esc(p.cid)+' · Cruise '+esc(cruise(f.altitude,f.flight_rules))+'</div>'+pilotInfo(p)+groundInfo(p)+'<code>'+esc(f.route||'No filed route')+'</code>'
 
     if(selected===p.callsign){
       b.className='active'
       $('detail').innerHTML=detail(p,f,c,expanded)
       if(oldFlight===overlayFlight){
+        for(const d of $('detail').querySelectorAll('.rad details'))d.open=radOpen.has(d.dataset.rule)
         if(fraOpen&&$('fra-notes'))$('fra-notes').open=true
         const profile=$('detail').querySelector?.('.profile-scroll')
         if(profile&&profileScroll)profile.scrollLeft=profileScroll
@@ -658,6 +783,7 @@ function render(){
     const current=rows.find(p=>p.callsign===selected)
     $('trial-warning').textContent=current&&trialKey(current,current.flight_plan||{})===trial.key?'':'Live flight changed or left the list. This preview uses the original snapshot. Close and reopen to refresh.'
   }
+  $('report').disabled=!displayedFlight?.f.route?.trim()
   $('list').scrollTop=scroll
 }
 function statusLine(){
@@ -676,8 +802,66 @@ async function poll(){
   if(comparison&&!demo)refreshPending=true
   else if(!demo)render()
 }
+// Use the same snapshot as the selected card. Never copy pilot identity or private notes.
+function resultsReport({p,f,c}){
+  const lines=[
+    p.callsign+' · '+f.departure+' → '+f.arrival+' · '+(f.aircraft_short||f.aircraft||'—'),
+    'Ground '+$('version').textContent+' · '+$('cycle').textContent+' · '+RAD.version,
+    (demo?'Example':stamp?'Feed '+new Date(stamp).toISOString():'Feed time unavailable')+
+      (error?' · Feed failed':'')+' · Terminal review '+phaseMiles+' NM',
+    squawk(p).report+' · '+movement(p).label,
+    'Filed '+(f.flight_rules||'—')+' · '+cruise(f.altitude,f.flight_rules)+' · raw altitude '+(f.altitude||'—'),
+    f.route,
+    'Result · '+c.status+(reviews().has(reviewKey(p,f))?' · Accepted locally':'')
+  ]
+  // Read the assessment without the identity header, visual labels or controls.
+  const view=document.createElement('div')
+  view.innerHTML=assessment(c,f,null)
+  view.querySelectorAll('svg,#flight-profile,button').forEach(el=>el.remove())
+  for(const el of view.querySelectorAll('h3,div,section,details,p'))el.prepend('\n')
+  for(const br of view.querySelectorAll('br'))br.replaceWith('\n')
+  for(const el of view.querySelectorAll('summary,pre,details,h3,div,p,section'))el.append('\n')
+  view.querySelector('b')?.remove()
+  const text=view.textContent.replace(/^\s*·\s*/,'').replace(/\n{3,}/g,'\n\n').trim()
+  if(text)lines.push(text)
+  const rows=$('detail').querySelectorAll('.srd-entry')
+  lines.push('','Standard routes · '+rows.length)
+  const notes=new Set()
+  rows.forEach((entry,i)=>{
+    const row=previousOptions[i]
+    const count=c.comparisons.get(row)?.differences
+    lines.push((i+1)+'. '+entry.querySelector('code').textContent+
+      (i===overlay?' [map overlay]':'')+(Number.isFinite(count)?' · Differences '+count:''))
+    lines.push(entry.querySelector('.srd-summary').textContent)
+    const join=c.exits.get(row[0])
+    if(join?.inferred)lines.push('Unverified join · '+[row[0],join.w,join.b].join(' '))
+    if(row[5]){
+      lines.push(String(row[5]))
+      if(c.matches.includes(row)||i===overlay||entry.querySelector('details[open]'))
+        for(const id of String(row[5]).match(/\d+/g)||[])notes.add(id)
+    }
+  })
+  for(const id of notes)if(db.notes[id])lines.push('Note '+id+' · '+db.notes[id].join(' '))
+  return lines.join('\n')
+}
+let reportTimer
+$('report').onclick=async()=>{
+  if(!displayedFlight?.f.route?.trim())return
+  const text=resultsReport(displayedFlight)
+  try{
+    await navigator.clipboard.writeText(text)
+    $('report').textContent='Results copied'
+    clearTimeout(reportTimer)
+    reportTimer=setTimeout(()=>$('report').textContent='Report Results',2000)
+  }catch{
+    $('report-text').value=text
+    $('report-dialog').showModal()
+    $('report-text').select()
+  }
+}
 let previous
 $('mode').onclick=()=>{
+  $('help').close?.()
   demo=!demo
   if(demo)previous=$('airport').value
   $('airport').value=demo?'EGLL':previous
@@ -690,7 +874,17 @@ $('airport').onchange=()=>{
   try{localStorage.setItem(airportKey,$('airport').value)}catch{}
   render()
 }
-$('scope').onchange=render
+for(const id of ['scope','movement-filter']){
+  const control=$(id),key='ground.'+id
+  try{
+    const saved=localStorage.getItem(key)
+    if(saved&&Array.from(control.options).some(option=>option.value===saved))control.value=saved
+  }catch{} // Keep the HTML defaults if storage is unavailable.
+  control.onchange=()=>{
+    try{localStorage.setItem(key,control.value)}catch{}
+    render()
+  }
+}
 $('search').oninput=render
 render();poll();setInterval(poll,15000)
 

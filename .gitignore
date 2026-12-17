@@ -1,0 +1,7 @@
+/AIRAC/
+/.deps/
+/data.js
+/map.js
+/__pycache__/
+/*.zip
+!/sector-source.zip
